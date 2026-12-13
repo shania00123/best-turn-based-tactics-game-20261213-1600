@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EMBERLINE — Ashes of the Ninth Ford</title>
+<style>
+  html, body { margin: 0; background: #10151b; height: 100%; }
+  body { display: flex; align-items: center; justify-content: center; }
+  canvas { width: min(100vw, 266.66vh); aspect-ratio: 1280 / 480; display: block;
+           box-shadow: 0 8px 40px rgba(0,0,0,.6); cursor: pointer; }
+</style>
+</head>
+<body>
+<canvas id="game" width="1280" height="480"></canvas>
+<script src="src/maps.js"></script>
+<script src="src/units.js"></script>
+<script src="src/pathfinding.js"></script>
+<script src="src/combat.js"></script>
+<script src="src/enemy-ai.js"></script>
+<script src="src/audio-synth.js"></script>
+<script src="src/board-painter.js"></script>
+<script src="src/hud-panels.js"></script>
+<script src="src/screens.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>

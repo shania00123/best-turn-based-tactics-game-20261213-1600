@@ -1,8 +1,8 @@
 # SUNSPEAR — Banners of the Glass Ford
 
-[![make.fun bounty](https://img.shields.io/badge/make.fun-best--turn--based--tactics--game-f59e0b)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
-[![genre](https://img.shields.io/badge/genre-turn--based%20tactics-2563eb)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
-[![license](https://img.shields.io/badge/license-MIT-16a34a)](./LICENSE)
+[![make.fun · best-turn-based-tactics-game-20261213-1600](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600?utm_source=github&utm_medium=readme&utm_campaign=best-turn-based-tactics-game-20261213-1600)
+[![rank](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/shania00123/best-turn-based-tactics-game-20261213-1600/rank.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-turn-based-tactics-game-20261213-1600)
+[![reward](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/shania00123/best-turn-based-tactics-game-20261213-1600/reward.svg)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600?utm_source=github&utm_medium=readme&utm_campaign=best-turn-based-tactics-game-20261213-1600)
 
 A bright, sunny turn-based tactics game. Four heroes — shield knight Bram, longbow
 archer Wren, ember mage Ilsa, healer Noa — hold three river crossings against raider

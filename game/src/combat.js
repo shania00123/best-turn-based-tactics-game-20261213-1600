@@ -3,8 +3,8 @@
 // target legality, and resolving attacks/abilities into events the UI can animate.
 // The preview the player sees is the same object the resolver rolls against — no lies.
 
-import { terrainAt } from './maps.js';
-import { stats, living } from './units.js';
+import { terrainAt, elevationAt, omenForRound } from './maps.js';
+import { stats, living, bossPhase } from './units.js';
 import { manhattan, hasLineOfSight } from './pathfinding.js';
 
 /** True when an ally of `attacker` stands on the far side of `target` (flanking). */
@@ -52,15 +52,27 @@ export function preview(state, attacker, target, mode = 'attack') {
   const mods = [{ label: c.weapon.toLowerCase(), dmg, hit: 0 }];
   const add = (label, d, h) => { dmg += d; hit += h; mods.push({ label, dmg: d, hit: h }); };
 
+  const omen = omenForRound(state.round);
   if (attacker.side === 'enemy' && state.diff.enemyDmg) add(state.diff.name, state.diff.enemyDmg, state.diff.enemyHit);
-  if (terrainAt(state.map, attacker.x, attacker.y) === 'H') add('high ground', 1, 10);
+  if (omen.id === 'ash' && (attacker.cls === 'mage' || attacker.cls === 'knight'))
+    add('ash rain fire', 2, 0);
+  if (omen.id === 'ash' && c.range[1] > 1) add('ash rain', 0, -10);
+  if (omen.id === 'ember' && c.range[1] > 1) add('ember wind', 0, 10);
+  const elevA = elevationAt(state.map, attacker.x, attacker.y);
+  const elevT = elevationAt(state.map, target.x, target.y);
+  if (elevA > elevT) add(`▲${elevA} high ground`, 1, 10);
+  if (elevA < elevT) add(`uphill ▲${elevA}<${elevT}`, 0, -10);
   if (terrainAt(state.map, attacker.x, attacker.y) === '~') add('river footing', 0, -15);
   if (isFlanking(state, attacker, target)) add('flank', 2, 10);
   if (target.marked > 0 && mode === 'attack') add('MARK combo', 4, 0);
-  if (c.charge && attacker.movedDist >= 3) add(attacker.cls === 'brute' ? 'charge' : 'momentum',
-                                              attacker.cls === 'brute' ? 3 : 2, 0);
-  if (terrainAt(state.map, target.x, target.y) === 'F') add('forest cover', 0, -20);
+  if (c.charge && attacker.movedDist >= 3)
+    add(attacker.cls === 'lancer' ? 'momentum' : 'charge',
+        (attacker.cls === 'lancer' ? 2 : 3) + (omen.id === 'ember' ? 2 : 0), 0);
+  const moonCover = omen.id === 'moon' ? 10 : 0;
+  if (terrainAt(state.map, target.x, target.y) === 'F') add('forest cover', 0, -20 - moonCover);
+  if (terrainAt(state.map, target.x, target.y) === 'R') add('ruin cover', 0, -15 - moonCover);
   if (attacker.cursed > 0) add('cursed', 0, -15);
+  if (bossPhase(attacker) === 2) add('ENRAGED phase 2', 3, 0);
 
   dmg = Math.max(1, dmg);
   hit = Math.max(35, Math.min(98, hit));
@@ -77,7 +89,12 @@ export function explainMods(p) {
 }
 
 function hurt(state, events, target, amount, source) {
+  const phaseBefore = bossPhase(target);
   target.hp = Math.max(0, target.hp - amount);
+  if (phaseBefore === 1 && bossPhase(target) === 2 && target.hp > 0) {
+    events.push({ type: 'status', unit: target, text: '☠ PHASE 2: ENRAGED +3 DMG!' });
+    state.log.push(`${target.name}: PHASE 2 — ENRAGED (+3 DMG, +1 MOVE)!`);
+  }
   target.flash = 0.35;
   events.push({ type: 'damage', unit: target, amount, source });
   if (target.hp <= 0) events.push({ type: 'death', unit: target });
@@ -101,7 +118,7 @@ export function resolveAction(state, attacker, target, mode, rng) {
         events.push({ type: 'heal', unit: ally, amount: healed });
       }
     }
-    events.push({ type: 'banner', text: 'RENEW!' });
+    events.push({ type: 'banner', text: 'DAWN RENEW!' });
     return events;
   }
 
@@ -139,7 +156,7 @@ export function resolveAction(state, attacker, target, mode, rng) {
     target.cursed = 1;
     events.push({ type: 'status', unit: target, text: 'CURSED -15 hit' });
   }
-  // Mage splash: Ember Bolt singes neighbours, Sunburst blasts the whole 3x3.
+  // Mage splash: Ember Bolt singes neighbours, Ember Nova blasts the whole 3x3.
   if (attacker.cls === 'mage') {
     const radius = mode === 'ability' ? 1 : 1;
     const splashDmg = mode === 'ability' ? p.dmg : Math.ceil(p.dmg / 2);
@@ -150,7 +167,7 @@ export function resolveAction(state, attacker, target, mode, rng) {
         : manhattan(foe.x, foe.y, target.x, target.y) === 1;
       if (inBlast) hurt(state, events, foe, splashDmg, attacker);
     }
-    if (mode === 'ability') events.push({ type: 'banner', text: 'SUNBURST!' });
+    if (mode === 'ability') events.push({ type: 'banner', text: 'EMBER NOVA!' });
   }
   state.stats.damage += p.dmg;
   return events;

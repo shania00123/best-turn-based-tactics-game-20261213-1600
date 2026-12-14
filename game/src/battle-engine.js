@@ -2,8 +2,8 @@
 // initiative queue (speed order, shown in the turn strip), start/end turns, tick
 // status timers, and decide victory/defeat. No drawing, no input — fully testable.
 
-import { MAPS } from './maps.js';
-import { CLASSES, makeUnit, living } from './units.js';
+import { MAPS, omenForRound } from './maps.js';
+import { CLASSES, makeUnit, living, bossPhase } from './units.js';
 
 export const DIFFICULTIES = [
   { name: 'Story',  enemyDmg: -1, enemyHit: -5, enemyHp: 0 },
@@ -32,7 +32,8 @@ export function createBattle(mapIdx, diffIdx = 1, seed = 7) {
   const counts = {};
   for (const [cls, x, y] of map.enemies) {
     counts[cls] = (counts[cls] || 0) + 1;
-    const u = makeUnit(cls, x, y, CLASSES[cls].title + ' ' + counts[cls]);
+    const u = makeUnit(cls, x, y, CLASSES[cls].boss ? CLASSES[cls].title
+                                                    : CLASSES[cls].title + ' ' + counts[cls]);
     u.hp += diff.enemyHp; u.maxHp += diff.enemyHp;
     units.push(u);
   }
@@ -40,7 +41,8 @@ export function createBattle(mapIdx, diffIdx = 1, seed = 7) {
     map, mapIdx, diff, diffIdx, units,
     queue: [], turnIdx: 0, round: 1,
     phase: 'battle', // 'battle' | 'victory' | 'defeat'
-    log: [`${map.name} — defeat all ${map.enemies.length} raiders!`],
+    log: [`${map.name} — defeat all ${map.enemies.length} of the night host!`,
+          `${omenForRound(1).icon} Omen: ${omenForRound(1).name} — ${omenForRound(1).text}`],
     stats: { damage: 0, kills: 0, turns: 0 },
     rng: makeRng(seed),
   };
@@ -68,7 +70,8 @@ export function startTurn(state, unit) {
   unit.acted = false;
   unit.hasMoved = false;
   unit.movedDist = 0;
-  unit.moveLeft = unit.pinned > 0 ? 0 : CLASSES[unit.cls].move;
+  unit.moveLeft = unit.pinned > 0 ? 0
+    : CLASSES[unit.cls].move + (bossPhase(unit) === 2 ? 1 : 0); // enraged boss strides further
   if (unit.pinned > 0) { unit.pinned = 0; state.log.push(`${unit.name} is PINNED — cannot move!`); }
   if (unit.cd > 0) unit.cd--;
   state.stats.turns++;
@@ -96,7 +99,8 @@ export function advanceTurn(state) {
       for (const u of state.units) if (u.marked > 0) u.marked--;
       state.queue = buildQueue(state);
       state.turnIdx = 0;
-      state.log.push(`— Round ${state.round} —`);
+      const omen = omenForRound(state.round);
+      state.log.push(`— Round ${state.round} · ${omen.icon} ${omen.name}: ${omen.text} —`);
     }
     const next = currentUnit(state);
     if (next && next.hp > 0) { startTurn(state, next); return next; }

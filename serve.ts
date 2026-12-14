@@ -28,4 +28,4 @@ createServer((request, response) => {
   } catch {
     response.writeHead(404).end('not found');
   }
-}).listen(8080, () => console.log('SUNSPEAR at http://localhost:8080'));
+}).listen(8080, () => console.log('NIGHTFALL TACTICS at http://localhost:8080'));

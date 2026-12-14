@@ -1,4 +1,4 @@
-// main.js — SUNSPEAR game shell: screen state (campaign / battle / pause / end),
+// main.js — NIGHTFALL TACTICS game shell: screen state (campaign / battle / pause / end),
 // mouse + keyboard input, the animation job queue (unit slides, projectiles,
 // floaters, banners), enemy-phase driver using enemy-ai.js, undo-move, and the
 // deterministic ?shot= states used for the entry screenshots.
@@ -8,9 +8,9 @@ import { CLASSES, living, unitAt } from './units.js';
 import { reachableTiles, pathTo, rangeTiles, key } from './pathfinding.js';
 import { canTarget, preview, resolveAction, modeRange } from './combat.js';
 import { createBattle, currentUnit, advanceTurn, applyMove, checkEnd } from './battle-engine.js';
-import { chooseAction } from './enemy-ai.js';
+import { chooseAction, forecastIntent } from './enemy-ai.js';
 import { BOARD, tileCenter, drawBoard } from './board-painter.js';
-import { BTN, inRect, drawTopBar, drawSidePanel, drawPreviewChip, drawLegend, drawBanner } from './hud-panels.js';
+import { BTN, inRect, drawBackdrop, drawTopBar, drawOmenBossStrip, drawSidePanel, drawPreviewChip, drawLegend, drawBanner } from './hud-panels.js';
 import { CAMPAIGN_CARDS, DIFF_RECTS, END_BTNS, drawCampaign, drawEndScreen, drawPause } from './screens.js';
 import { sfx, setMuted, isMuted } from './audio-synth.js';
 
@@ -25,7 +25,7 @@ const G = {
   state: null, mode: 'attack', hoverTile: null, cursor: null,
   jobs: [], floaters: [], explosions: [], projectiles: [], offsets: new Map(),
   banner: null, undoSnap: null, paused: false, enemyTimer: 0, time: 0,
-  callouts: null, shotPreviewTarget: null, shotPath: null,
+  callouts: null, shotPreviewTarget: null, shotPath: null, intentCache: null,
 };
 
 function resize() {
@@ -54,7 +54,7 @@ function announceTurn() {
   G.cursor = { x: u.x, y: u.y };
   statusEl.textContent = `${u.name}'s turn. ${G.state.log[G.state.log.length - 1] || ''}`;
   if (u.side === 'enemy') {
-    G.banner = { text: 'ENEMY PHASE', sub: `${u.name} is moving…`, color: 'rgba(185,28,28,0.92)', t: 0, dur: 0.9 };
+    G.banner = { text: 'ENEMY PHASE', sub: `${u.name} is moving…`, color: 'rgba(127,29,29,0.95)', t: 0, dur: 0.9 };
     G.enemyTimer = 0.85;
   } else {
     sfx.turn();
@@ -120,11 +120,11 @@ function applyEvents(events, attacker) {
     } else if (ev.type === 'status') {
       G.floaters.push({ x: c.x, y: c.y - 66, text: ev.text, color: '#facc15', size: 21, t: 0 });
     } else if (ev.type === 'death') {
-      G.floaters.push({ x: c.x, y: c.y - 30, text: '☠', color: '#292524', size: 34, t: 0 });
+      G.floaters.push({ x: c.x, y: c.y - 30, text: '☠', color: '#f3ead2', size: 34, t: 0 });
       sfx.death();
     } else if (ev.type === 'banner') {
       G.banner = { text: ev.text, sub: 'MARKED + PINNED = +4 DMG combo',
-                   color: 'rgba(194,65,12,0.94)', t: 0, dur: 1.3 };
+                   color: 'rgba(154,52,18,0.95)', t: 0, dur: 1.3 };
       if (attacker) G.explosions.push({ x: ev.unit?.x ?? attacker.x, y: ev.unit?.y ?? attacker.y, t: 0 });
       sfx.boom();
     }
@@ -296,8 +296,19 @@ function buildView() {
   const state = G.state, unit = active();
   const view = { state, active: unit, mode: G.mode, time: G.time, muted: isMuted(),
                  floaters: G.floaters, explosions: G.explosions, projectiles: G.projectiles,
-                 offsets: G.offsets, hoverTile: G.hoverTile, cursor: G.cursor,
+                 offsets: G.offsets, hoverTile: G.hoverTile, cursor: G.cursor, banner: G.banner,
                  activeId: unit?.id, callouts: G.callouts, canUndo: !!G.undoSnap && !unit?.acted };
+  if (state.phase === 'battle') {
+    // Enemy-intent telegraphs, recomputed only when the board actually changes.
+    const sig = state.round + '|' + state.units.map(u =>
+      `${u.id}:${u.x},${u.y},${u.hp},${u.marked},${u.pinned},${u.cursed}`).join('|');
+    if (!G.intentCache || G.intentCache.sig !== sig) {
+      G.intentCache = { sig, intents: living(state, 'enemy')
+        .filter(u => u.id !== unit?.id)
+        .map(u => forecastIntent(state, u)).filter(Boolean) };
+    }
+    view.intents = G.intentCache.intents;
+  }
   if (state.phase === 'battle' && unit && unit.side === 'hero' && !busy()) {
     if (unit.moveLeft > 0 && G.mode === 'attack') {
       view.moveTiles = reachableTiles(state, unit);
@@ -320,10 +331,11 @@ function buildView() {
 
 function draw() {
   ctx.setTransform(canvas.width / 1280, 0, 0, canvas.height / 480, 0, 0);
-  ctx.fillStyle = '#fef9c3'; ctx.fillRect(0, 0, 1280, 480);
+  drawBackdrop(ctx, G.time);
   if (G.screen === 'campaign') { drawCampaign(ctx, G); return; }
   const view = buildView();
   drawTopBar(ctx, view);
+  drawOmenBossStrip(ctx, view);
   drawBoard(ctx, view);
   drawLegend(ctx);
   if (G.state.phase === 'battle') drawSidePanel(ctx, view);
@@ -366,8 +378,8 @@ function frame(now) {
 // number on screen comes from the same preview maths the player uses.
 function stageShot(name) {
   G.time = 1.0;
-  if (name === 'campaign') { G.screen = 'campaign'; G.hoverCard = 0; return; }
-  startBattle(0);
+  if (name === 'campaign') { G.screen = 'campaign'; G.hoverCard = 2; return; }
+  startBattle(name === 'combo' ? 2 : 0); // combo stages the boss map
   const s = G.state;
   const byCls = (cls, n = 0) => s.units.filter(u => u.cls === cls)[n];
   const place = (u, x, y, hp) => { u.x = x; u.y = y; if (hp) u.hp = hp; };
@@ -383,8 +395,8 @@ function stageShot(name) {
     place(byCls('raider', 0), 8, 1); place(byCls('raider', 1), 8, 4, 12);
     place(byCls('slinger'), 10, 0); place(byCls('hexer'), 10, 5);
     place(byCls('lancer'), 9, 3, 16);
-    s.round = 2;
-    s.log = ['Wren marks the Brute — allies deal +4 dmg!', 'Bram flanks from the bridge.'];
+    s.round = 2; // ASH RAIN omen: ranged -10 hit, shown in the preview chip
+    s.log = ['→ Intent: the night host converges on Kael!', 'Lyra marks the Brute: allies +4 dmg!'];
     setActive(archer);
     archer.moveLeft = CLASSES.archer.move; archer.acted = false; archer.cd = 0;
     G.shotPreviewTarget = brute;
@@ -393,31 +405,33 @@ function stageShot(name) {
     const reach = reachableTiles(s, archer);
     G.shotPath = pathTo(reach, 2, 3);
     G.callouts = [
-      { text: 'MOVE', color: '#2563eb', x: 196, y: 128, tile: { x: 1, y: 1 } },
-      { text: 'ATTACK RANGE', color: '#dc2626', x: 648, y: 128, tile: { x: 5, y: 1 } },
+      { text: 'MOVE', color: '#60a5fa', x: 147, y: 119, tile: { x: 1, y: 1 } },
+      { text: 'ATTACK RANGE', color: '#f87171', x: 424, y: 119, tile: { x: 4, y: 1 } },
     ];
   } else if (name === 'combo') {
-    const mage = byCls('mage'), knight = byCls('knight'), brute = byCls('brute');
-    place(mage, 4, 3); place(knight, 5, 4, 19);
-    place(byCls('archer'), 1, 2); place(byCls('healer'), 3, 5);
-    place(brute, 7, 3, 13); brute.marked = 2; brute.pinned = 2;
-    place(byCls('raider', 0), 8, 3, 9); place(byCls('lancer'), 7, 4, 11);
-    place(byCls('raider', 1), 9, 4); place(byCls('slinger'), 10, 0);
-    place(byCls('hexer'), 10, 5, 10);
-    s.round = 3;
-    s.log = ['Ilsa casts Sunburst into the marked pack!', 'Brute is MARKED + PINNED.'];
+    // Boss map: Ember Nova on the phase-2 Throne Guardian, MARKED + PINNED.
+    const mage = byCls('mage'), knight = byCls('knight'), guardian = byCls('guardian');
+    place(mage, 6, 2); place(knight, 6, 4, 19);
+    place(byCls('archer'), 2, 2); place(byCls('healer'), 5, 5);
+    place(guardian, 9, 2, 21); guardian.marked = 2; guardian.pinned = 2; // 21/42 = phase 2
+    place(byCls('raider', 0), 8, 3, 9); place(byCls('lancer'), 8, 1, 11);
+    place(byCls('brute'), 8, 4); place(byCls('raider', 1), 9, 5);
+    place(byCls('slinger'), 10, 0);
+    place(byCls('hexer', 0), 10, 3, 10); place(byCls('hexer', 1), 10, 5);
+    s.round = 3; // EMBER WIND omen
+    s.log = ['Guardian: PHASE 2 — ENRAGED +3 DMG!', 'Mira unleashes Ember Nova!'];
     setActive(mage);
     mage.acted = true; mage.cd = CLASSES.mage.ability.cd; mage.moveLeft = 2;
     G.cursor = null; G.hoverTile = null;
-    G.explosions = [{ x: 7, y: 3, t: 0.3 }];
+    G.explosions = [{ x: 9, y: 2, t: 0.09 }]; // small enough that the Guardian shows through
     const fc = (x, y) => tileCenter(x, y);
     G.floaters = [
-      { x: fc(7, 3).x, y: fc(7, 3).y - 30, text: '-9', color: '#dc2626', size: 36, t: 0.15 },
-      { x: fc(8, 3).x, y: fc(8, 3).y - 30, text: '-5', color: '#dc2626', size: 30, t: 0.2 },
-      { x: fc(7, 4).x, y: fc(7, 4).y - 30, text: '-5', color: '#dc2626', size: 30, t: 0.25 },
+      { x: fc(9, 2).x, y: fc(9, 2).y - 30, text: '-9', color: '#dc2626', size: 36, t: 0.15 },
+      { x: fc(8, 3).x + 36, y: fc(8, 3).y - 24, text: '-5', color: '#dc2626', size: 30, t: 0.2 },
+      { x: fc(8, 1).x + 36, y: fc(8, 1).y - 24, text: '-5', color: '#dc2626', size: 30, t: 0.25 },
     ];
-    G.banner = { text: 'SUNBURST!', sub: 'MARKED + PINNED = +4 DMG combo',
-                 color: 'rgba(194,65,12,0.94)', t: 0, dur: 99 };
+    G.banner = { text: 'EMBER NOVA!', sub: 'MARKED + PINNED = +4 DMG combo',
+                 color: 'rgba(154,52,18,0.95)', t: 0, dur: 99 };
   } else if (name === 'victory') {
     place(byCls('knight'), 2, 2, 19); place(byCls('archer'), 1, 2);
     place(byCls('mage'), 2, 4, 12); place(byCls('healer'), 0, 3);

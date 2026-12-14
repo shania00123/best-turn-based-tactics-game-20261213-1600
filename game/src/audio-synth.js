@@ -1,5 +1,5 @@
 // audio-synth.js — tiny WebAudio synth: no audio assets, every sound is an oscillator
-// envelope. Move blips, bow twang, sword clang, sunburst boom, heal chime, victory
+// envelope. Move blips, bow twang, sword clang, ember nova boom, heal chime, victory
 // arpeggio. Created lazily on first user gesture; M mutes.
 
 let ctx = null;

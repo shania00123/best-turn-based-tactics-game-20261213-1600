@@ -1,54 +1,72 @@
-// maps.js — the three campaign maps: terrain grids, hero/enemy spawns, and what each
-// terrain tile does (move cost, cover, high ground). Pure data + tiny lookups, no drawing.
+// maps.js — the three campaign maps of NIGHTFALL TACTICS: terrain grids, hero/enemy
+// spawns, and what each terrain tile does (move cost, cover, high ground).
+// Pure data + tiny lookups, no drawing.
 //
-// Terrain chars: '.' meadow  'F' forest (slow, cover)  'H' hill (slow, high ground)
-//                '~' river (very slow, slippery)  'B' bridge  '#' stone wall (impassable)
+// Terrain chars: '.' ash meadow  'F' pine forest (slow, cover)  'H' ember hill (high)
+//                '~' moonlit river (very slow, slippery)  'B' stone ford / bridge
+//                'R' ruins (slow, cover)  '#' obsidian wall (impassable, blocks shots)
 
 export const COLS = 11;
 export const ROWS = 6;
 
 export const TERRAIN = {
-  '.': { name: 'Meadow', cost: 1, cover: 0,  label: 'open ground' },
-  'F': { name: 'Forest', cost: 2, cover: 20, label: 'cover: -20 enemy hit' },
-  'H': { name: 'Hill',   cost: 2, cover: 0,  label: 'high ground: +1 dmg, +10 hit' },
-  '~': { name: 'River',  cost: 3, cover: 0,  label: 'slippery: -15 hit, slow' },
-  'B': { name: 'Bridge', cost: 1, cover: 0,  label: 'dry crossing' },
-  '#': { name: 'Wall',   cost: Infinity, cover: 0, label: 'impassable, blocks shots' },
+  '.': { name: 'Ash Meadow', cost: 1, cover: 0,  elev: 1, label: 'open ground' },
+  'F': { name: 'Pine Forest', cost: 2, cover: 20, elev: 1, label: 'cover: -20 enemy hit' },
+  'H': { name: 'Ember Hill',  cost: 2, cover: 0,  elev: 2, label: '▲2 high ground: +1 dmg, +10 hit' },
+  '~': { name: 'Moonlit River', cost: 3, cover: 0, elev: 1, label: 'slippery: -15 hit, slow' },
+  'B': { name: 'Stone Ford',  cost: 1, cover: 0,  elev: 1, label: 'dry crossing' },
+  'R': { name: 'Ruins',       cost: 2, cover: 15, elev: 1, label: 'ruin cover: -15 enemy hit' },
+  '#': { name: 'Obsidian Wall', cost: Infinity, cover: 0, elev: 1, label: 'impassable, blocks shots' },
 };
+
+/** Elevation of a tile: ember hills are ▲2, everything else ▲1. Attacking down
+ *  (▲2 → ▲1) grants +1 dmg/+10 hit; attacking uphill costs -10 hit (combat.js). */
+export function elevationAt(map, x, y) {
+  return TERRAIN[terrainAt(map, x, y)].elev;
+}
+
+/** Weather omens: one rules-changing omen per round, rotating deterministically.
+ *  Applied inside combat.preview, so the preview chip and intent forecast show it. */
+export const OMENS = [
+  { id: 'moon',  icon: '☾', name: 'MOONVEIL',   text: 'forest/ruin cover −10 more HIT' },
+  { id: 'ash',   icon: '☂', name: 'ASH RAIN',   text: 'fire +2 DMG · ranged −10 HIT' },
+  { id: 'ember', icon: '≋', name: 'EMBER WIND', text: 'ranged +10 HIT · charge +2 DMG' },
+];
+export const omenForRound = round => OMENS[(round - 1) % OMENS.length];
 
 export const MAPS = [
   {
-    id: 'glass-ford',
-    name: '1 · The Glass Ford',
-    blurb: 'Cross the bridge. Flank the brute.',
+    id: 'ember-ford',
+    name: '1 · The Ember Ford',
+    blurb: 'Hold the stone ford. Flank the war brute.',
     difficulty: 'Warm-up',
-    sky: '#ffe9a8',
+    sky: '#141b33',
     grid: [
-      '....F.~....',
+      '....F.~.R..',
       '..F...~..H.',
       '.H....B....',
       '....F.~..F.',
-      '..F...~....',
+      '..R...~....',
       '....H.~..F.',
     ],
-    heroes: [ // [class, x, y]
+    heroes: [
       ['knight', 2, 2], ['archer', 1, 1], ['mage', 1, 4], ['healer', 0, 3],
     ],
-    enemies: [ // [class, x, y]
+    enemies: [
       ['brute', 8, 2], ['raider', 8, 1], ['raider', 8, 4],
       ['slinger', 10, 0], ['hexer', 10, 5], ['lancer', 9, 3],
     ],
   },
   {
-    id: 'sunken-orchard',
-    name: '2 · Sunken Orchard',
-    blurb: 'Forest cover is your shield.',
+    id: 'drowned-ruins',
+    name: '2 · The Drowned Ruins',
+    blurb: 'Ruins and pines are your shield.',
     difficulty: 'Tricky',
-    sky: '#d8f3b0',
+    sky: '#101a2e',
     grid: [
-      '.F..#..F...',
+      '.F..#..F.R.',
       '..F.~~..#F.',
-      '....~~.....',
+      '.R..~~.....',
       '.#..BB..F..',
       '..F.~~..H..',
       '.H..~~.F.#.',
@@ -62,16 +80,16 @@ export const MAPS = [
     ],
   },
   {
-    id: 'bannerfall-keep',
-    name: '3 · Bannerfall Keep',
-    blurb: 'Break the keep wall line.',
+    id: 'ember-throne-gate',
+    name: '3 · Ember Throne Gate',
+    blurb: 'Slay the Throne Guardian — beware phase 2.',
     difficulty: 'Final stand',
-    sky: '#ffd9a0',
+    sky: '#1a1226',
     grid: [
-      '....#..H...',
+      '....#..H.R.',
       '.F..#......',
       '..H....#F..',
-      '....F..#...',
+      '.R..F..#...',
       '.F.....#H..',
       '....H..#...',
     ],
@@ -79,7 +97,7 @@ export const MAPS = [
       ['knight', 2, 2], ['archer', 1, 0], ['mage', 1, 5], ['healer', 0, 3],
     ],
     enemies: [
-      ['brute', 9, 2], ['brute', 8, 4], ['raider', 7, 1], ['raider', 7, 5],
+      ['guardian', 9, 2], ['brute', 8, 4], ['raider', 7, 1], ['raider', 7, 5],
       ['slinger', 10, 0], ['hexer', 10, 3], ['lancer', 6, 3], ['hexer', 10, 5],
     ],
   },

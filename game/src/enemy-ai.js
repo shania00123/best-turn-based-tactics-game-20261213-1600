@@ -1,4 +1,4 @@
-// enemy-ai.js — tile-scoring AI for raiders (and for AI-vs-AI balance sims).
+// enemy-ai.js — tile-scoring AI for the night host (and for AI-vs-AI balance sims).
 // For every reachable tile it scores the best action from there: expected damage,
 // kill bonus, mark/pin value, AoE value, healing value, terrain (forest cover and
 // high ground good, river bad), exposure to next-turn retaliation, and closing
@@ -6,7 +6,7 @@
 // and everyone prefers finishing wounded targets.
 
 import { COLS, ROWS, terrainAt, moveCost } from './maps.js';
-import { stats, living } from './units.js';
+import { stats, living, bossPhase } from './units.js';
 import { reachableTiles, pathTo, manhattan, key } from './pathfinding.js';
 import { canTarget, preview } from './combat.js';
 
@@ -129,4 +129,36 @@ export function chooseAction(state, unit) {
   }
   unit.x = home.x; unit.y = home.y; unit.movedDist = home.movedDist;
   return best;
+}
+
+/**
+ * Enemy-intent telegraph: run the real tile-scoring AI for `unit` as if its turn
+ * started now (fresh move points, enrage bonus, pin respected) and report what it
+ * would do — target hero + exact preview damage/hit, or where it would advance.
+ * Restores the unit exactly; the forecast holds if the board does not change.
+ */
+export function forecastIntent(state, unit) {
+  if (!unit || unit.hp <= 0) return null;
+  const saved = { x: unit.x, y: unit.y, movedDist: unit.movedDist, moveLeft: unit.moveLeft };
+  unit.moveLeft = unit.pinned > 0 ? 0
+    : stats(unit).move + (bossPhase(unit) === 2 ? 1 : 0);
+  unit.movedDist = 0;
+  const plan = chooseAction(state, unit);
+  let intent = { enemyId: unit.id, targetId: null,
+                 advance: plan.moveTo ? { x: plan.moveTo.x, y: plan.moveTo.y } : null };
+  if (plan.action.mode !== 'wait') {
+    const target = state.units.find(u => u.id === plan.action.targetId);
+    if (target && target.hp > 0) {
+      if (plan.moveTo) {
+        unit.x = plan.moveTo.x; unit.y = plan.moveTo.y;
+        unit.movedDist = plan.moveTo.path.length - 1;
+      }
+      const p = preview(state, unit, target, plan.action.mode);
+      intent = { enemyId: unit.id, targetId: target.id, targetName: target.name,
+                 dmg: p.dmg, hit: p.hit, lethal: p.lethal,
+                 advance: intent.advance };
+    }
+  }
+  Object.assign(unit, saved);
+  return intent;
 }

@@ -1,4 +1,4 @@
-// SUNSPEAR — Banners of the Glass Ford: entry program (Node 22, standard library only).
+// NIGHTFALL TACTICS — Siege of the Ember Throne: entry program (Node 22, standard library only).
 // The game is this directory's game/ folder (plain static files, offline, no network).
 // This program hands it in: it clears the children of the output directory, copies
 // game/ and screenshots/ beside this file into it, and writes dossier.json with the
@@ -33,9 +33,9 @@ const caps: DossierCaps = {
 };
 try {
   writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log('SUNSPEAR: game/, screenshots/ and dossier.json written to', out);
+  console.log('NIGHTFALL TACTICS: game/, screenshots/ and dossier.json written to', out);
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
-  console.error('SUNSPEAR: buildDossier refused this entry:', err.message);
+  console.error('NIGHTFALL TACTICS: buildDossier refused this entry:', err.message);
   process.exitCode = 1;
 }

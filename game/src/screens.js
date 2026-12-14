@@ -1,6 +1,7 @@
-// screens.js — full-screen moments: the bright campaign map select (three map cards
-// with real terrain thumbnails, hero roster, difficulty picker), VICTORY / DEFEAT
-// over the still-visible board, pause and help overlays.
+// screens.js — full-screen moments of NIGHTFALL TACTICS: the moonlit campaign map
+// select (three map cards with real terrain thumbnails under a castle silhouette,
+// hero roster, difficulty picker), VICTORY / DEFEAT over the still-visible board,
+// pause and help overlays.
 
 import { MAPS, COLS, ROWS } from './maps.js';
 import { CLASSES } from './units.js';
@@ -15,115 +16,185 @@ export const END_BTNS = {
   menu:   { x: 900, y: 330, w: 160, h: 56 },
 };
 
-const TILE_COLORS = { '.': '#a3e635', 'F': '#16a34a', 'H': '#f59e0b', '~': '#38bdf8', 'B': '#b45309', '#': '#a8a29e' };
+const TILE_COLORS = { '.': '#1d3329', 'F': '#123a2b', 'H': '#5a4226', '~': '#123a5e',
+                      'B': '#454c5e', 'R': '#4b463c', '#': '#232733' };
+const GOLD = '#e8b34b', PARCH = '#f3ead2', MUTED = '#a79f8d';
 
-function skyBackground(ctx) {
+function nightBackground(ctx, time = 0) {
   const grad = ctx.createLinearGradient(0, 0, 0, 480);
-  grad.addColorStop(0, '#7dd3fc'); grad.addColorStop(0.55, '#fef9c3'); grad.addColorStop(1, '#fde68a');
+  grad.addColorStop(0, '#0d1428'); grad.addColorStop(0.55, '#131a33'); grad.addColorStop(1, '#1a1226');
   ctx.fillStyle = grad; ctx.fillRect(0, 0, 1280, 480);
-  ctx.beginPath(); ctx.arc(1180, 64, 44, 0, Math.PI * 2);
-  ctx.fillStyle = '#facc15'; ctx.fill(); ctx.lineWidth = 5; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  for (const [x, y, s] of [[150, 60, 1], [520, 42, 0.8], [880, 74, 1.1]]) {
-    ctx.beginPath();
-    ctx.ellipse(x, y, 52 * s, 17 * s, 0, 0, Math.PI * 2);
-    ctx.ellipse(x + 34 * s, y + 5, 38 * s, 14 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
+  for (let i = 0; i < 110; i++) {
+    const sx = (i * 173 + 41) % 1280, sy = (i * 97 + 13) % 300;
+    ctx.fillStyle = `rgba(220,235,255,${0.3 + 0.5 * Math.abs(Math.sin(time * 0.8 + i))})`;
+    ctx.fillRect(sx, sy, i % 9 === 0 ? 2.6 : 1.5, i % 9 === 0 ? 2.6 : 1.5);
   }
+  // full moon + halo
+  ctx.beginPath(); ctx.arc(1152, 78, 78, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(226,240,255,0.10)'; ctx.fill();
+  ctx.beginPath(); ctx.arc(1152, 78, 44, 0, Math.PI * 2);
+  const mg = ctx.createRadialGradient(1138, 62, 6, 1152, 78, 46);
+  mg.addColorStop(0, '#ffffff'); mg.addColorStop(1, '#c3d2e6');
+  ctx.fillStyle = mg; ctx.fill();
+  for (const [mx, my, mr] of [[1136, 66, 7], [1164, 92, 5], [1150, 100, 4]]) {
+    ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(160,180,205,0.5)'; ctx.fill();
+  }
+  // mountain ridge + castle silhouette with lit windows
+  ctx.fillStyle = '#0a0f1e';
+  ctx.beginPath(); ctx.moveTo(0, 480);
+  for (const [x, y] of [[0, 392], [150, 330], [300, 386], [470, 322], [640, 382],
+                        [820, 326], [990, 388], [1140, 336], [1280, 390], [1280, 480]])
+    ctx.lineTo(x, y);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#060a16';
+  const castle = [[560, 300, 26, 92], [592, 272, 34, 120], [632, 300, 26, 92], [580, 330, 76, 62]];
+  for (const [x, y, w, h] of castle) ctx.fillRect(x, y, w, h);
+  for (const [x, y] of [[560, 300], [592, 272], [632, 300]]) {
+    ctx.beginPath();
+    ctx.moveTo(x - 4, y); ctx.lineTo(x + 15, y - 30); ctx.lineTo(x + 34, y);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = '#fbbf24';
+  for (const [x, y] of [[570, 322], [606, 300], [642, 322], [612, 348], [596, 362], [626, 362]])
+    ctx.fillRect(x, y, 5, 8);
+  // drifting embers
+  for (let i = 0; i < 30; i++) {
+    const ex = (i * 211 + time * (8 + i % 5)) % 1280;
+    const ey = 480 - ((i * 67 + time * (12 + i % 7)) % 480);
+    ctx.beginPath(); ctx.arc(ex, ey, 1.5 + (i % 3) * 0.6, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(251,146,60,${0.35 + 0.35 * Math.sin(time * 3 + i)})`; ctx.fill();
+  }
+  const v = ctx.createRadialGradient(640, 230, 300, 640, 240, 840);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.55)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, 1280, 480);
 }
 
 /** Campaign select: title, three map cards, hero roster, difficulty, controls. */
 export function drawCampaign(ctx, view) {
-  skyBackground(ctx);
-  label(ctx, 'SUNSPEAR', 640, 52, 58, '#b45309', 'center', 900);
-  label(ctx, 'Banners of the Glass Ford — a bright turn-based tactics campaign', 640, 94, 21, '#44403c', 'center', 700);
-  label(ctx, 'CHOOSE YOUR BATTLEFIELD', 640, 128, 18, '#92400e', 'center', 900);
+  nightBackground(ctx, view.time || 0);
+  ctx.font = '900 56px Georgia, serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 7; ctx.strokeStyle = 'rgba(2,6,16,0.9)';
+  ctx.strokeText('NIGHTFALL TACTICS', 640, 50);
+  const tg = ctx.createLinearGradient(0, 22, 0, 80);
+  tg.addColorStop(0, '#f7dc9a'); tg.addColorStop(0.55, '#e8b34b'); tg.addColorStop(1, '#9a6d1e');
+  ctx.fillStyle = tg; ctx.fillText('NIGHTFALL TACTICS', 640, 50);
+  label(ctx, 'Siege of the Ember Throne — a moonlit turn-based tactics campaign', 640, 94, 20, PARCH, 'center', 700);
+  label(ctx, '→ enemy intent telegraphed · ☂ omens shift each round · ☠ Throne Guardian boss, phase 2 enrage',
+        640, 114, 14.5, '#f0c97a', 'center', 800);
+  label(ctx, '—  CHOOSE YOUR BATTLEFIELD  —', 640, 134, 17, GOLD, 'center', 900);
 
   MAPS.forEach((map, i) => {
     const r = CAMPAIGN_CARDS[i];
+    rr(ctx, r.x + 3, r.y + 6, r.w, r.h, 18);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fill();
     rr(ctx, r.x, r.y, r.w, r.h, 18);
-    ctx.fillStyle = '#fffbeb'; ctx.fill();
-    ctx.lineWidth = view.hoverCard === i ? 6 : 3.5;
-    ctx.strokeStyle = view.hoverCard === i ? '#16a34a' : '#d97706'; ctx.stroke();
-    label(ctx, map.name, r.x + r.w / 2, r.y + 26, 24, '#292524', 'center', 900);
-    // terrain thumbnail straight from the real map grid
+    const cg = ctx.createLinearGradient(r.x, r.y, r.x, r.y + r.h);
+    cg.addColorStop(0, 'rgba(22,29,48,0.96)'); cg.addColorStop(1, 'rgba(11,16,31,0.96)');
+    ctx.fillStyle = cg; ctx.fill();
+    ctx.lineWidth = view.hoverCard === i ? 4.5 : 2.5;
+    ctx.strokeStyle = view.hoverCard === i ? GOLD : '#8a6d2f'; ctx.stroke();
+    label(ctx, map.name, r.x + r.w / 2, r.y + 26, 23, PARCH, 'center', 900);
     const tw = 27, th = 19, ox = r.x + (r.w - COLS * tw) / 2, oy = r.y + 46;
+    ctx.strokeStyle = '#8a6d2f'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(ox - 2, oy - 2, COLS * tw + 4, ROWS * th + 4);
     for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
       ctx.fillStyle = TILE_COLORS[map.grid[y][x]];
       ctx.fillRect(ox + x * tw, oy + y * th, tw - 1.5, th - 1.5);
     }
     for (const [cls, x, y] of map.heroes) drawUnitFigure(ctx, cls, ox + x * tw + tw / 2, oy + y * th + 16, 8, 0);
     for (const [cls, x, y] of map.enemies) drawUnitFigure(ctx, cls, ox + x * tw + tw / 2, oy + y * th + 16, 8, 0);
-    label(ctx, map.blurb, r.x + r.w / 2, r.y + 178, 14.5, '#57534e', 'center', 600);
-    label(ctx, `${map.difficulty}   ·   ${map.enemies.length} raiders`, r.x + r.w / 2, r.y + 198, 16, '#b45309', 'center', 800);
+    label(ctx, map.blurb, r.x + r.w / 2, r.y + 178, 14.5, '#cfc7ae', 'center', 600);
+    label(ctx, `${map.difficulty}   ·   ${map.enemies.length} of the night host`, r.x + r.w / 2, r.y + 198, 16, '#f0c97a', 'center', 800);
   });
 
-  // hero roster strip
-  label(ctx, 'YOUR HEROES', 56, 392, 15, '#92400e', 'left', 900);
+  label(ctx, 'YOUR HEROES', 56, 392, 15, GOLD, 'left', 900);
   ['knight', 'archer', 'mage', 'healer'].forEach((cls, i) => {
     const x = 56 + i * 92;
+    ctx.beginPath(); ctx.ellipse(x + 26, 448, 24, 6, 0, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(59,130,246,0.35)'; ctx.fill();
     drawUnitFigure(ctx, cls, x + 26, 446, 17, 0);
-    label(ctx, CLASSES[cls].title, x + 26, 462, 13.5, '#292524', 'center', 800);
+    label(ctx, CLASSES[cls].title, x + 26, 464, 12.5, PARCH, 'center', 800);
   });
-  // difficulty picker
-  label(ctx, 'DIFFICULTY', 640, 380, 15, '#92400e', 'center', 900);
+  label(ctx, 'DIFFICULTY', 640, 380, 15, GOLD, 'center', 900);
   DIFFICULTIES.forEach((d, i) => {
     const r = DIFF_RECTS[i];
     rr(ctx, r.x, r.y, r.w, r.h, 12);
-    ctx.fillStyle = view.diffIdx === i ? '#16a34a' : '#ffffff'; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#15803d'; ctx.stroke();
+    ctx.fillStyle = view.diffIdx === i ? '#14532d' : 'rgba(13,20,40,0.92)'; ctx.fill();
+    ctx.lineWidth = view.diffIdx === i ? 3.5 : 2;
+    ctx.strokeStyle = view.diffIdx === i ? GOLD : '#8a6d2f'; ctx.stroke();
     label(ctx, `${i + 1} · ${d.name}`, r.x + r.w / 2, r.y + 21, 18,
-          view.diffIdx === i ? '#ffffff' : '#14532d', 'center', 800);
+          view.diffIdx === i ? '#ffffff' : PARCH, 'center', 800);
   });
   label(ctx, 'Click a map or press A/S/D · Q ability · E end turn · U undo · P pause · M mute',
-        1264, 462, 15.5, '#57534e', 'right', 600);
+        1264, 462, 15, '#cfc7ae', 'right', 600);
 }
 
 /** VICTORY / DEFEAT panel over the finished board, with stats and next actions. */
 export function drawEndScreen(ctx, view) {
   const { state } = view;
   const won = state.phase === 'victory';
-  ctx.fillStyle = won ? 'rgba(254,249,195,0.32)' : 'rgba(69,10,10,0.4)';
+  ctx.fillStyle = won ? 'rgba(20,16,4,0.45)' : 'rgba(30,4,8,0.55)';
   ctx.fillRect(0, 88, 1280, 392);
+  // rays / embers behind the panel
+  if (won) for (let i = 0; i < 24; i++) {
+    const ex = 380 + (i * 97) % 700, ey = 122 + (i * 53) % 292;
+    ctx.beginPath(); ctx.arc(ex, ey, 2 + (i % 3), 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(251,191,36,0.5)'; ctx.fill();
+  }
+  rr(ctx, 383, 128, 700, 292, 24);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fill();
   rr(ctx, 380, 122, 700, 292, 24);
-  ctx.fillStyle = won ? '#fffbeb' : '#fef2f2'; ctx.fill();
-  ctx.lineWidth = 5; ctx.strokeStyle = won ? '#f59e0b' : '#991b1b'; ctx.stroke();
-  label(ctx, won ? 'VICTORY!' : 'DEFEAT', 730, 174, 64, won ? '#b45309' : '#991b1b', 'center', 900);
+  const g = ctx.createLinearGradient(0, 122, 0, 414);
+  if (won) { g.addColorStop(0, '#241c0a'); g.addColorStop(1, '#14100a'); }
+  else { g.addColorStop(0, '#2a0d12'); g.addColorStop(1, '#160810'); }
+  ctx.fillStyle = g; ctx.fill();
+  ctx.lineWidth = 3.5; ctx.strokeStyle = won ? GOLD : '#b91c1c'; ctx.stroke();
+  ctx.font = '900 62px Georgia, serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = 7; ctx.strokeStyle = 'rgba(2,6,16,0.9)';
+  const title = won ? 'VICTORY!' : 'DEFEAT';
+  ctx.strokeText(title, 730, 174);
+  const tg = ctx.createLinearGradient(0, 144, 0, 206);
+  if (won) { tg.addColorStop(0, '#f7dc9a'); tg.addColorStop(1, '#c9922e'); }
+  else { tg.addColorStop(0, '#fca5a5'); tg.addColorStop(1, '#b91c1c'); }
+  ctx.fillStyle = tg; ctx.fillText(title, 730, 174);
   label(ctx, won
-    ? (state.mapIdx < 2 ? `${state.map.name} is free. The banner still flies!`
-                         : 'Bannerfall Keep is free — the Glass Ford is yours, captain!')
-    : 'The raiders hold the ford… regroup and try another angle.',
-    730, 224, 20, '#44403c', 'center', 700);
+    ? (state.mapIdx < 2 ? `${state.map.name.split('·')[1]?.trim()} is free. The ember banner still flies!`
+                         : 'The Ember Throne is free — the night is yours, captain!')
+    : 'The night host holds the ford… regroup and try another angle.',
+    730, 224, 19, PARCH, 'center', 700);
   const heroesLeft = state.units.filter(u => u.side === 'hero' && u.hp > 0).length;
   const stats = [
     [`${state.round}`, 'rounds'],
-    [`${state.stats.kills}`, 'raiders defeated'],
+    [`${state.stats.kills}`, 'night host defeated'],
     [`${heroesLeft} / 4`, 'heroes standing'],
     [`${state.diff.name}`, 'difficulty'],
   ];
   stats.forEach(([big, small], i) => {
     const x = 475 + i * 170;
-    label(ctx, big, x, 272, 34, '#292524', 'center', 900);
-    label(ctx, small, x, 300, 15, '#78716c', 'center', 700);
+    label(ctx, big, x, 272, 34, '#f7dc9a', 'center', 900);
+    label(ctx, small, x, 300, 14.5, MUTED, 'center', 700);
   });
   const buttons = [
-    [END_BTNS.next, won && state.mapIdx < 2 ? 'NEXT MAP ▸' : 'CAMPAIGN MAP', '#16a34a'],
-    [END_BTNS.replay, '↻ REPLAY MAP', '#2563eb'],
-    [END_BTNS.menu, 'MENU', '#78716c'],
+    [END_BTNS.next, won && state.mapIdx < 2 ? 'NEXT MAP ▸' : 'CAMPAIGN MAP', '#14532d'],
+    [END_BTNS.replay, '↻ REPLAY MAP', '#1d4ed8'],
+    [END_BTNS.menu, 'MENU', '#2c303c'],
   ];
   for (const [r, text, color] of buttons) {
     rr(ctx, r.x, r.y, r.w, r.h, 14);
     ctx.fillStyle = color; ctx.fill();
-    ctx.lineWidth = 3; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = GOLD; ctx.stroke();
     label(ctx, text, r.x + r.w / 2, r.y + 29, 20, '#ffffff', 'center', 900);
   }
 }
 
 export function drawPause(ctx) {
-  ctx.fillStyle = 'rgba(41,37,36,0.55)'; ctx.fillRect(0, 0, 1280, 480);
+  ctx.fillStyle = 'rgba(4,6,14,0.68)'; ctx.fillRect(0, 0, 1280, 480);
   rr(ctx, 440, 150, 400, 180, 20);
-  ctx.fillStyle = '#fffbeb'; ctx.fill(); ctx.lineWidth = 4; ctx.strokeStyle = '#d97706'; ctx.stroke();
-  label(ctx, '❚❚ PAUSED', 640, 205, 42, '#92400e', 'center', 900);
-  label(ctx, 'P / Esc resume · R restart map · M mute', 640, 258, 18, '#57534e', 'center', 700);
-  label(ctx, 'Flank +2 · MARK +4 · hill +1 · forest cover −20 hit', 640, 292, 16, '#78716c', 'center', 600);
+  const g = ctx.createLinearGradient(0, 150, 0, 330);
+  g.addColorStop(0, '#161d30'); g.addColorStop(1, '#0b101f');
+  ctx.fillStyle = g; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = GOLD; ctx.stroke();
+  label(ctx, '❚❚ PAUSED', 640, 205, 42, '#f7dc9a', 'center', 900);
+  label(ctx, 'P / Esc resume · R restart map · M mute', 640, 258, 18, PARCH, 'center', 700);
+  label(ctx, 'Flank +2 · MARK +4 · hill +1 · forest cover −20 hit', 640, 292, 16, MUTED, 'center', 600);
 }

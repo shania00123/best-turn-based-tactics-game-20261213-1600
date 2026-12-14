@@ -1,46 +1,41 @@
-// EMBERLINE hand-in program.
-//
-// The grader runs this file with Node 22 and expects the playable game
-// under game/, the screenshots under screenshots/, and a dossier.json
-// describing them, built by the vendored make.fun game library.
-// Everything here is Node's standard library; the game itself is
-// static and makes no network request.
-//
-// Local check:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+// SUNSPEAR — Banners of the Glass Ford: entry program (Node 22, standard library only).
+// The game is this directory's game/ folder (plain static files, offline, no network).
+// This program hands it in: it clears the children of the output directory, copies
+// game/ and screenshots/ beside this file into it, and writes dossier.json with the
+// vendored make.fun library. Outside the grader, MAKEFUN_OUTPUT_DIR stands in for
+// /output:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDossier } from './vendor/makefun-game.ts';
+import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
 
-const repoRoot = dirname(fileURLToPath(import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const here = fileURLToPath(new URL('.', import.meta.url));
+const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
-function copyTree(from: string, to: string): void {
-  mkdirSync(to, { recursive: true });
-  cpSync(from, to, { recursive: true });
+mkdirSync(out, { recursive: true });
+// Deterministic hand-in: remove only the output directory's children, never itself.
+for (const child of readdirSync(out)) {
+  rmSync(join(out, child), { recursive: true, force: true });
+}
+cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
+mkdirSync(join(out, 'screenshots'), { recursive: true });
+if (existsSync(join(here, 'screenshots'))) {
+  cpSync(join(here, 'screenshots'), join(out, 'screenshots'), { recursive: true });
 }
 
-copyTree(join(repoRoot, 'game'), join(outputDir, 'game'));
-if (existsSync(join(repoRoot, 'screenshots'))) {
-  copyTree(join(repoRoot, 'screenshots'), join(outputDir, 'screenshots'));
-}
-
-// Intake caps the dossier builder enforces for this competition.
-const caps = {
+const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
   game_max_files: 993,
   game_max_bytes: 50331648,
   game_path_max_bytes: 1000,
 };
-
 try {
-  const dossier = buildDossier(outputDir, caps);
-  writeFileSync(join(outputDir, 'dossier.json'), dossier);
-  console.log('EMBERLINE ready: game, screenshots and dossier in', outputDir);
-} catch (error) {
-  const reason = error instanceof Error ? error.message : String(error);
-  console.error('EMBERLINE dossier refused:', reason);
+  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
+  console.log('SUNSPEAR: game/, screenshots/ and dossier.json written to', out);
+} catch (err) {
+  if (!(err instanceof DossierError)) throw err;
+  console.error('SUNSPEAR: buildDossier refused this entry:', err.message);
   process.exitCode = 1;
 }

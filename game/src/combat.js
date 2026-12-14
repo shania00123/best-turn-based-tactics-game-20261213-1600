@@ -1,75 +1,157 @@
-// EMBERLINE combat maths: hit chance with named reasons, damage preview,
-// abilities. Every modifier is explained so a miss never feels random.
-'use strict';
-function hitBreakdown(map, attacker, defender, ability) {
-  const c = unitClass(attacker);
-  const parts = [{ label: c.weapon + ' base', value: c.hit }];
-  let chance = c.hit;
-  if (terrainCode(map, attacker.x, attacker.y) === 'H') {
-    parts.push({ label: 'high ground', value: 10 }); chance += 10;
-  }
-  let cover = terrainAt(map, defender.x, defender.y).cover;
-  if (attacker.kind === 'hexer' && cover > 0) cover = Math.floor(cover / 2);
-  if (ability === 'charge') cover = Math.min(cover, 0);
-  if (cover !== 0) {
-    parts.push({ label: cover > 0 ? 'target in cover' : 'target exposed', value: -cover });
-    chance -= cover;
-  }
-  if (manhattan(attacker, defender) >= 3) {
-    parts.push({ label: 'long shot', value: -8 }); chance -= 8;
-  }
-  chance = Math.max(5, Math.min(97, chance));
-  return { chance, parts };
+// combat.js — the exact maths behind every swing: damage/hit preview with named
+// modifiers (flank, mark, high ground, forest cover, river footing, curse, charge),
+// target legality, and resolving attacks/abilities into events the UI can animate.
+// The preview the player sees is the same object the resolver rolls against — no lies.
+
+import { terrainAt } from './maps.js';
+import { stats, living } from './units.js';
+import { manhattan, hasLineOfSight } from './pathfinding.js';
+
+/** True when an ally of `attacker` stands on the far side of `target` (flanking). */
+export function isFlanking(state, attacker, target) {
+  const ax = attacker.x - target.x, ay = attacker.y - target.y;
+  return living(state, attacker.side).some(u =>
+    u.id !== attacker.id &&
+    manhattan(u.x, u.y, target.x, target.y) === 1 &&
+    (u.x - target.x) * ax + (u.y - target.y) * ay < 0);
 }
-function damagePreview(map, attacker, defender, ability) {
-  const c = unitClass(attacker);
-  let dmg = c.dmg + (ability === 'charge' ? 5 : 0);
-  const { chance, parts } = hitBreakdown(map, attacker, defender, ability);
-  const kills = dmg >= defender.hp;
-  return { dmg, chance, parts, kills, expected: (dmg * chance / 100).toFixed(1) };
+
+/** Weapon/ability range for a unit in a given mode ('attack' | 'ability'). */
+export function modeRange(unit, mode) {
+  const c = stats(unit);
+  return mode === 'ability' ? c.ability.range : c.range;
 }
-function rollHit(chance, rng) { return rng() * 100 < chance; }
-function applyDamage(state, target, dmg, sourceLabel) {
-  target.hp -= dmg;
-  target.flash = 12;
-  state.floaters.push({ x: target.x, y: target.y, text: '-' + dmg, color: '#ff6b6b', ttl: 50 });
-  if (target.hp <= 0 && !target.dead) {
-    target.dead = true; target.hp = 0;
-    state.log.push(unitLabel(target) + ' falls to ' + sourceLabel + '.');
-    state.floaters.push({ x: target.x, y: target.y, text: 'FALLEN', color: '#ffffff', ttl: 70 });
-  }
+
+/** Can `unit` legally target `target` right now in this mode? */
+export function canTarget(state, unit, target, mode = 'attack') {
+  if (!target || target.hp <= 0 || target.id === unit.id) return false;
+  const c = stats(unit);
+  const healing = mode === 'attack' && c.heal;
+  if (healing ? target.side !== unit.side : target.side === unit.side) return false;
+  const d = manhattan(unit.x, unit.y, target.x, target.y);
+  const [lo, hi] = modeRange(unit, mode);
+  if (d < lo || d > hi) return false;
+  if (hi > 1 && !hasLineOfSight(state.map, unit.x, unit.y, target.x, target.y)) return false;
+  return true;
 }
-function resolveAttack(state, attacker, defender, ability) {
-  const prev = damagePreview(state.map, attacker, defender, ability);
-  const hit = rollHit(prev.chance, state.rng);
-  const c = unitClass(attacker);
-  if (!hit) {
-    state.log.push(unitLabel(attacker) + ' misses ' + unitLabel(defender) +
-      ' (' + prev.chance + '% — ' + missReason(prev) + ').');
-    state.floaters.push({ x: defender.x, y: defender.y, text: 'MISS', color: '#cfd8dc', ttl: 50 });
-    return { hit: false, prev };
+
+/**
+ * Exact preview: { kind, dmg, hit, mods: [{label, dmg, hit}], lethal }.
+ * Every modifier that applies is named, so the chip can explain itself.
+ */
+export function preview(state, attacker, target, mode = 'attack') {
+  const c = stats(attacker);
+  if (mode === 'attack' && c.heal) {
+    return { kind: 'heal', dmg: c.heal, hit: 100, mods: [{ label: 'mend', dmg: 0, hit: 0 }],
+             lethal: false };
   }
-  state.log.push(unitLabel(attacker) + ' hits ' + unitLabel(defender) +
-    ' for ' + prev.dmg + ' (' + prev.chance + '%).');
-  applyDamage(state, defender, prev.dmg, c.weapon);
-  if (ability === 'pin' && !defender.dead) {
-    defender.pinned = 2;
-    state.log.push(unitLabel(defender) + ' is pinned: -2 move next turn.');
-  }
-  if (ability === 'nova') {
-    for (const u of state.units) {
-      if (u.dead || u.side !== defender.side || u.id === defender.id) continue;
-      if (manhattan(u, defender) === 1) applyDamage(state, u, 6, 'Ember Nova splash');
+  let dmg = mode === 'ability'
+    ? { knight: 5, archer: 3, mage: 5 }[attacker.cls] ?? c.dmg
+    : c.dmg;
+  let hit = 85;
+  const mods = [{ label: c.weapon.toLowerCase(), dmg, hit: 0 }];
+  const add = (label, d, h) => { dmg += d; hit += h; mods.push({ label, dmg: d, hit: h }); };
+
+  if (attacker.side === 'enemy' && state.diff.enemyDmg) add(state.diff.name, state.diff.enemyDmg, state.diff.enemyHit);
+  if (terrainAt(state.map, attacker.x, attacker.y) === 'H') add('high ground', 1, 10);
+  if (terrainAt(state.map, attacker.x, attacker.y) === '~') add('river footing', 0, -15);
+  if (isFlanking(state, attacker, target)) add('flank', 2, 10);
+  if (target.marked > 0 && mode === 'attack') add('MARK combo', 4, 0);
+  if (c.charge && attacker.movedDist >= 3) add(attacker.cls === 'brute' ? 'charge' : 'momentum',
+                                              attacker.cls === 'brute' ? 3 : 2, 0);
+  if (terrainAt(state.map, target.x, target.y) === 'F') add('forest cover', 0, -20);
+  if (attacker.cursed > 0) add('cursed', 0, -15);
+
+  dmg = Math.max(1, dmg);
+  hit = Math.max(35, Math.min(98, hit));
+  return { kind: 'damage', dmg, hit, mods, lethal: dmg >= target.hp };
+}
+
+/** One-line explanation for the preview chip, e.g. "flank +2 · MARK combo +4". */
+export function explainMods(p) {
+  return p.mods.slice(1)
+    .map(m => m.label +
+      (m.dmg ? ` ${m.dmg > 0 ? '+' : ''}${m.dmg}` : '') +
+      (m.hit ? ` ${m.hit > 0 ? '+' : ''}${m.hit} hit` : ''))
+    .join(' · ');
+}
+
+function hurt(state, events, target, amount, source) {
+  target.hp = Math.max(0, target.hp - amount);
+  target.flash = 0.35;
+  events.push({ type: 'damage', unit: target, amount, source });
+  if (target.hp <= 0) events.push({ type: 'death', unit: target });
+}
+
+/**
+ * Resolve one attack or ability. `rng` is a () => [0,1) function.
+ * Returns animation/log events; mutates hp and statuses. Marks attacker as acted.
+ */
+export function resolveAction(state, attacker, target, mode, rng) {
+  const c = stats(attacker);
+  const events = [];
+  attacker.acted = true;
+  if (mode === 'ability') attacker.cd = c.ability.cd;
+
+  if (mode === 'ability' && attacker.cls === 'healer') { // Renew: instant, no target
+    for (const ally of living(state, 'hero')) {
+      if (manhattan(ally.x, ally.y, attacker.x, attacker.y) <= 1 && ally.hp < ally.maxHp) {
+        const healed = Math.min(6, ally.maxHp - ally.hp);
+        ally.hp += healed; ally.cursed = 0; ally.pinned = 0;
+        events.push({ type: 'heal', unit: ally, amount: healed });
+      }
     }
-    state.log.push('Ember Nova splashes the tiles around ' + unitLabel(defender) + '.');
+    events.push({ type: 'banner', text: 'RENEW!' });
+    return events;
   }
-  return { hit: true, prev };
+
+  const p = preview(state, attacker, target, mode);
+  if (p.kind === 'heal') {
+    const healed = Math.min(p.dmg, target.maxHp - target.hp);
+    target.hp += healed;
+    events.push({ type: 'heal', unit: target, amount: healed });
+    state.log.push(`${attacker.name} mends ${target.name} +${healed}`);
+    return events;
+  }
+
+  const roll = Math.floor(rng() * 100);
+  if (roll >= p.hit) {
+    const why = p.mods.find(m => m.hit < 0);
+    events.push({ type: 'miss', unit: target, text: why ? `MISSED — ${why.label}!` : 'MISSED!' });
+    state.log.push(`${attacker.name} misses ${target.name} (${p.hit}% hit)`);
+    return events;
+  }
+
+  const wasMarked = target.marked > 0;
+  hurt(state, events, target, p.dmg, attacker);
+  state.log.push(`${attacker.name} hits ${target.name} for ${p.dmg}` +
+                 (wasMarked && mode === 'attack' ? ' (MARK combo +4)' : ''));
+
+  if (mode === 'ability' && attacker.cls === 'knight') {
+    target.pinned = 2;
+    events.push({ type: 'status', unit: target, text: 'PINNED!' });
+  }
+  if (mode === 'ability' && attacker.cls === 'archer') {
+    target.marked = 2;
+    events.push({ type: 'status', unit: target, text: 'MARKED! +4 dmg taken' });
+  }
+  if (c.curse && target.hp > 0) {
+    target.cursed = 1;
+    events.push({ type: 'status', unit: target, text: 'CURSED -15 hit' });
+  }
+  // Mage splash: Ember Bolt singes neighbours, Sunburst blasts the whole 3x3.
+  if (attacker.cls === 'mage') {
+    const radius = mode === 'ability' ? 1 : 1;
+    const splashDmg = mode === 'ability' ? p.dmg : Math.ceil(p.dmg / 2);
+    for (const foe of living(state, 'enemy')) {
+      if (foe.id === target.id) continue;
+      const inBlast = mode === 'ability'
+        ? Math.abs(foe.x - target.x) <= radius && Math.abs(foe.y - target.y) <= radius
+        : manhattan(foe.x, foe.y, target.x, target.y) === 1;
+      if (inBlast) hurt(state, events, foe, splashDmg, attacker);
+    }
+    if (mode === 'ability') events.push({ type: 'banner', text: 'SUNBURST!' });
+  }
+  state.stats.damage += p.dmg;
+  return events;
 }
-function missReason(prev) {
-  const worst = prev.parts.filter(p => p.value < 0).sort((a, b) => a.value - b.value)[0];
-  return worst ? worst.label + ' ' + worst.value : 'the dice turned';
-}
-function abilityFor(unit) {
-  return { lancer: 'charge', longbow: 'pin', pyre: 'nova', mender: 'mend' }[unit.kind] || null;
-}
-function abilityReady(unit) { return abilityFor(unit) && unit.cdLeft <= 0; }

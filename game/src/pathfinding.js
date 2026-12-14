@@ -1,64 +1,78 @@
-// EMBERLINE movement: Dijkstra reachability with terrain costs,
-// occupied tiles block, enemies exert no zone of control (keep it readable).
-'use strict';
-function tileKey(x, y) { return x + ',' + y; }
-function unitAt(units, x, y) {
-  return units.find(u => !u.dead && u.x === x && u.y === y) || null;
-}
-function reachableTiles(map, units, unit) {
-  const budget = Math.max(1, unitClass(unit).move - unit.pinned);
-  const dist = new Map([[tileKey(unit.x, unit.y), 0]]);
-  const prev = new Map();
-  const queue = [[0, unit.x, unit.y]];
-  while (queue.length) {
-    queue.sort((a, b) => a[0] - b[0]);
-    const [d, x, y] = queue.shift();
-    if (d > dist.get(tileKey(x, y))) continue;
+// pathfinding.js — movement on the grid: Dijkstra flood for the blue MOVE tiles
+// (terrain costs included), path reconstruction for the dotted arrow, weapon-range
+// rings for the red ATTACK RANGE outlines, and wall line-of-sight for ranged shots.
+
+import { COLS, ROWS, moveCost, terrainAt } from './maps.js';
+import { unitAt } from './units.js';
+
+export const key = (x, y) => x + ',' + y;
+export const manhattan = (ax, ay, bx, by) => Math.abs(ax - bx) + Math.abs(ay - by);
+
+/**
+ * Every tile `unit` can reach this turn: Map key -> {x, y, cost, prev}.
+ * Occupied tiles block both passing and stopping (no stacking, no ghosting).
+ */
+export function reachableTiles(state, unit) {
+  const start = key(unit.x, unit.y);
+  const best = new Map([[start, { x: unit.x, y: unit.y, cost: 0, prev: null }]]);
+  const frontier = [{ x: unit.x, y: unit.y, cost: 0 }];
+  while (frontier.length) {
+    frontier.sort((a, b) => a.cost - b.cost);
+    const cur = frontier.shift();
+    if (cur.cost > best.get(key(cur.x, cur.y)).cost) continue;
     for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-      const nx = x + dx, ny = y + dy;
-      const t = terrainAt(map, nx, ny);
-      if (!t || !t.pass) continue;
-      const occ = unitAt(units, nx, ny);
-      if (occ && occ.id !== unit.id) continue;
-      const nd = d + t.cost;
-      if (nd > budget) continue;
-      if (nd < (dist.get(tileKey(nx, ny)) ?? 99)) {
-        dist.set(tileKey(nx, ny), nd);
-        prev.set(tileKey(nx, ny), tileKey(x, y));
-        queue.push([nd, nx, ny]);
+      const nx = cur.x + dx, ny = cur.y + dy;
+      if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS) continue;
+      const step = moveCost(state.map, nx, ny);
+      if (step === Infinity) continue;
+      const blocker = unitAt(state, nx, ny);
+      if (blocker && blocker.id !== unit.id) continue;
+      const cost = cur.cost + step;
+      if (cost > unit.moveLeft) continue;
+      const k = key(nx, ny);
+      if (!best.has(k) || cost < best.get(k).cost) {
+        best.set(k, { x: nx, y: ny, cost, prev: key(cur.x, cur.y) });
+        frontier.push({ x: nx, y: ny, cost });
       }
     }
   }
-  dist.delete(tileKey(unit.x, unit.y));
-  return { dist, prev, budget };
+  return best;
 }
-function pathTo(reach, unit, x, y) {
+
+/** Tile-by-tile path from the unit to (x,y) using a reachableTiles() result. */
+export function pathTo(reach, x, y) {
   const path = [];
-  let k = tileKey(x, y);
-  while (k && k !== tileKey(unit.x, unit.y)) {
-    const [px, py] = k.split(',').map(Number);
-    path.unshift([px, py]);
-    k = reach.prev.get(k);
+  let k = key(x, y);
+  while (k && reach.has(k)) {
+    const node = reach.get(k);
+    path.unshift({ x: node.x, y: node.y });
+    k = node.prev;
   }
   return path;
 }
-function manhattan(a, b) { return Math.abs(a.x - b.x) + Math.abs(a.y - b.y); }
-function effectiveRange(map, unit) {
-  const c = unitClass(unit);
-  const hill = terrainCode(map, unit.x, unit.y) === 'H' ? 1 : 0;
-  return [c.range[0], c.range[1] + (c.range[1] > 1 ? hill : 0)];
-}
-function inWeaponRange(map, unit, target) {
-  const [lo, hi] = effectiveRange(map, unit);
-  const d = manhattan(unit, target);
-  return d >= lo && d <= hi;
-}
-function attackableTiles(map, unit) {
-  const [lo, hi] = effectiveRange(map, unit);
+
+/** All board tiles whose Manhattan distance from (x,y) sits inside [min,max]. */
+export function rangeTiles(x, y, range) {
   const tiles = [];
-  for (let y = 0; y < 8; y++) for (let x = 0; x < 12; x++) {
-    const d = Math.abs(x - unit.x) + Math.abs(y - unit.y);
-    if (d >= lo && d <= hi) tiles.push([x, y]);
-  }
+  for (let ty = 0; ty < ROWS; ty++)
+    for (let tx = 0; tx < COLS; tx++) {
+      const d = manhattan(x, y, tx, ty);
+      if (d >= range[0] && d <= range[1]) tiles.push({ x: tx, y: ty });
+    }
   return tiles;
+}
+
+/** True when no wall tile sits between two tiles (Bresenham walk, ends excluded). */
+export function hasLineOfSight(map, ax, ay, bx, by) {
+  let x = ax, y = ay;
+  const dx = Math.abs(bx - ax), dy = Math.abs(by - ay);
+  const sx = ax < bx ? 1 : -1, sy = ay < by ? 1 : -1;
+  let err = dx - dy, guard = 0;
+  while ((x !== bx || y !== by) && guard++ < 64) {
+    const e2 = 2 * err;
+    if (e2 > -dy) { err -= dy; x += sx; }
+    if (e2 < dx) { err += dx; y += sy; }
+    if ((x !== bx || y !== by) && terrainAt(map, x, y) === '#') return false;
+  }
+  return true;
 }

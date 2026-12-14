@@ -1,75 +1,95 @@
-// EMBERLINE unit classes: silhouettes, stats, weapons, abilities.
-'use strict';
-const CLASSES = {
-  lancer: {
-    name: 'Lancer', hero: 'Sera', side: 'party', hp: 26, move: 5, speed: 7,
-    range: [1, 1], dmg: 9, hit: 88, color: '#ffd166', dark: '#8a5a12',
-    weapon: 'Ember lance', ability: 'Piercing Charge', cd: 3,
-    abilityText: 'Charge: +5 dmg, ignores cover',
-    blurb: 'Front line. Holds the ford so others can shoot.',
+// units.js — every class in the game: four heroes, five raider types. Stats, weapon
+// ranges, one signature ability each (with cooldown), initiative speed, and the bright
+// colours the board painter uses so each silhouette reads at a glance.
+
+export const CLASSES = {
+  // ---- heroes -------------------------------------------------------------
+  knight: {
+    side: 'hero', title: 'Knight', hp: 32, move: 4, speed: 6,
+    weapon: 'Sunsword', dmg: 9, range: [1, 1],
+    ability: { name: 'Shield Slam', cd: 3, range: [1, 1],
+      text: '5 dmg and PIN: the target cannot move next turn.' },
+    colors: { main: '#2b6fe0', trim: '#ffd23e', skin: '#f2c184' },
   },
-  longbow: {
-    name: 'Longbow', hero: 'Tomas', side: 'party', hp: 18, move: 4, speed: 8,
-    range: [2, 3], dmg: 8, hit: 84, color: '#7ee08a', dark: '#1e5c2e',
-    weapon: 'Yew longbow', ability: 'Pinning Shot', cd: 3,
-    abilityText: 'Pin: target loses 2 move next turn',
-    blurb: 'Kills from the hill. Useless up close — keep range 2-3.',
+  archer: {
+    side: 'hero', title: 'Archer', hp: 20, move: 5, speed: 9,
+    weapon: 'Longbow', dmg: 8, range: [2, 4],
+    ability: { name: 'Mark Shot', cd: 2, range: [2, 4],
+      text: '3 dmg and MARK: allies deal +4 dmg to the target.' },
+    colors: { main: '#1f9d55', trim: '#ffe066', skin: '#c68642' },
   },
-  pyre: {
-    name: 'Pyremancer', hero: 'Ilya', side: 'party', hp: 16, move: 4, speed: 6,
-    range: [1, 2], dmg: 7, hit: 82, color: '#ff8c5a', dark: '#7a2c0e',
-    weapon: 'Cinder staff', ability: 'Ember Nova', cd: 4,
-    abilityText: 'Nova: 6 dmg to target and neighbours',
-    blurb: 'Splash fire breaks shield walls and clustered raiders.',
+  mage: {
+    side: 'hero', title: 'Mage', hp: 19, move: 4, speed: 7,
+    weapon: 'Ember Bolt', dmg: 7, range: [1, 2], splash: true,
+    ability: { name: 'Sunburst', cd: 4, range: [1, 3], area: true,
+      text: '5 dmg to every raider in a 3x3 blast.' },
+    colors: { main: '#f97316', trim: '#7c2d12', skin: '#8d5524' },
   },
-  mender: {
-    name: 'Mender', hero: 'Wren', side: 'party', hp: 20, move: 5, speed: 9,
-    range: [1, 1], dmg: 5, hit: 86, color: '#8fd8ff', dark: '#14506e',
-    weapon: 'River mace', ability: 'Mend', cd: 2,
-    abilityText: 'Mend: heal an ally for 10 (range 2)',
-    blurb: 'Fastest on the field. Keeps the line standing.',
+  healer: {
+    side: 'hero', title: 'Healer', hp: 22, move: 5, speed: 8,
+    weapon: 'Mend', dmg: 0, heal: 9, range: [1, 3],
+    ability: { name: 'Renew', cd: 4, range: [0, 0], instant: true,
+      text: 'Heal every adjacent ally for 6 and cleanse curse/pin.' },
+    colors: { main: '#ffffff', trim: '#e11d48', skin: '#f2c184' },
+  },
+  // ---- raiders ------------------------------------------------------------
+  brute: {
+    side: 'enemy', title: 'Brute', hp: 26, move: 3, speed: 4,
+    weapon: 'War Club', dmg: 9, range: [1, 1], charge: true,
+    ability: { name: 'Charge', cd: 0, text: '+3 dmg after moving 3+ tiles.' },
+    colors: { main: '#92400e', trim: '#fbbf24', skin: '#a16207' },
   },
   raider: {
-    name: 'Ash-raider', hero: 'Raider', side: 'foe', hp: 16, move: 5, speed: 6,
-    range: [1, 1], dmg: 7, hit: 80, color: '#e05a6b', dark: '#5e1622',
-    weapon: 'Notched axe', ability: '—', cd: 99, abilityText: '',
-    blurb: 'Rushes the nearest hero.',
-  },
-  slinger: {
-    name: 'Slinger', hero: 'Slinger', side: 'foe', hp: 14, move: 4, speed: 8,
-    range: [2, 3], dmg: 6, hit: 78, color: '#c792ea', dark: '#45205e',
-    weapon: 'Lead sling', ability: '—', cd: 99, abilityText: '',
-    blurb: 'Stones from the treeline.',
-  },
-  brute: {
-    name: 'Cinder brute', hero: 'Brute', side: 'foe', hp: 30, move: 3, speed: 4,
-    range: [1, 1], dmg: 12, hit: 74, color: '#ff5a3c', dark: '#571a0c',
-    weapon: 'Gate maul', ability: '—', cd: 99, abilityText: '',
-    blurb: 'Slow wall of meat. Kite it, pin it, burn it.',
+    side: 'enemy', title: 'Raider', hp: 16, move: 5, speed: 7,
+    weapon: 'Axe', dmg: 6, range: [1, 1],
+    ability: { name: '—', cd: 0, text: 'Fast axe, no tricks.' },
+    colors: { main: '#b91c1c', trim: '#111827', skin: '#c68642' },
   },
   hexer: {
-    name: 'Hexer', hero: 'Hexer', side: 'foe', hp: 15, move: 4, speed: 7,
-    range: [1, 2], dmg: 8, hit: 80, color: '#b388ff', dark: '#33155e',
-    weapon: 'Ash hex', ability: '—', cd: 99, abilityText: '',
-    blurb: 'Hexes ignore half your cover.',
+    side: 'enemy', title: 'Hexer', hp: 14, move: 4, speed: 8,
+    weapon: 'Hex Bolt', dmg: 6, range: [2, 3], curse: true,
+    ability: { name: 'Curse', cd: 0, text: 'Hits also curse: -15 hit next turn.' },
+    colors: { main: '#7c3aed', trim: '#e9d5ff', skin: '#d6bcfa' },
   },
-  warden: {
-    name: 'Ashwarden', hero: 'Ashwarden', side: 'foe', hp: 38, move: 4, speed: 5,
-    range: [1, 2], dmg: 11, hit: 82, color: '#ff3c78', dark: '#4d0a24',
-    weapon: 'Beaconbrand', ability: '—', cd: 99, abilityText: '',
-    blurb: 'Guards the beacon. The map ends when he falls.',
+  slinger: {
+    side: 'enemy', title: 'Slinger', hp: 14, move: 5, speed: 9,
+    weapon: 'Sling', dmg: 5, range: [2, 3],
+    ability: { name: '—', cd: 0, text: 'Stones from the back rank.' },
+    colors: { main: '#ca8a04', trim: '#713f12', skin: '#8d5524' },
+  },
+  lancer: {
+    side: 'enemy', title: 'Lancer', hp: 18, move: 6, speed: 8,
+    weapon: 'Lance', dmg: 6, range: [1, 1], charge: true,
+    ability: { name: 'Momentum', cd: 0, text: '+2 dmg after moving 3+ tiles.' },
+    colors: { main: '#0f766e', trim: '#99f6e4', skin: '#f2c184' },
   },
 };
-const PARTY_ORDER = ['lancer', 'longbow', 'pyre', 'mender'];
-let nextUnitId = 1;
-function makeUnit(kind, x, y, difficulty) {
-  const c = CLASSES[kind];
-  const hpBonus = c.side === 'foe' ? (difficulty - 1) * 3 : 0;
+
+const HERO_NAMES = { knight: 'Bram', archer: 'Wren', mage: 'Ilsa', healer: 'Noa' };
+let nextId = 1;
+
+/** Build one living unit instance from a class key and a spawn tile. */
+export function makeUnit(cls, x, y, nameOverride) {
+  const c = CLASSES[cls];
   return {
-    id: nextUnitId++, kind, x, y, hp: c.hp + hpBonus, maxHp: c.hp + hpBonus,
-    side: c.side, cdLeft: 0, pinned: 0, moved: false, acted: false,
-    flash: 0, dead: false,
+    id: nextId++, cls, side: c.side, title: c.title,
+    name: nameOverride || HERO_NAMES[cls] || c.title,
+    x, y, hp: c.hp, maxHp: c.hp,
+    moveLeft: c.move, movedDist: 0, acted: false, hasMoved: false,
+    cd: 0, marked: 0, pinned: 0, cursed: 0, // status timers in rounds
+    flash: 0, // hit-flash timer for the painter (seconds)
   };
 }
-function unitClass(u) { return CLASSES[u.kind]; }
-function unitLabel(u) { const c = CLASSES[u.kind]; return c.hero + ' · ' + c.name; }
+
+/** Class stats shortcut. */
+export function stats(unit) { return CLASSES[unit.cls]; }
+
+/** Living units of one side ('hero' | 'enemy'). */
+export function living(state, side) {
+  return state.units.filter(u => u.hp > 0 && (!side || u.side === side));
+}
+
+/** The living unit standing on a tile, if any. */
+export function unitAt(state, x, y) {
+  return state.units.find(u => u.hp > 0 && u.x === x && u.y === y) || null;
+}

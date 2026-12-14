@@ -1,80 +1,102 @@
-// EMBERLINE campaign maps: terrain grids, objectives, enemy rosters.
-// Terrain codes: . plain  F ashwood (cover)  H hill (+range, +hit)
-// ~ river (slow, no cover)  = ford  # ruined wall (blocks)  B beacon
-'use strict';
-const MAPS = [
+// maps.js — the three campaign maps: terrain grids, hero/enemy spawns, and what each
+// terrain tile does (move cost, cover, high ground). Pure data + tiny lookups, no drawing.
+//
+// Terrain chars: '.' meadow  'F' forest (slow, cover)  'H' hill (slow, high ground)
+//                '~' river (very slow, slippery)  'B' bridge  '#' stone wall (impassable)
+
+export const COLS = 11;
+export const ROWS = 6;
+
+export const TERRAIN = {
+  '.': { name: 'Meadow', cost: 1, cover: 0,  label: 'open ground' },
+  'F': { name: 'Forest', cost: 2, cover: 20, label: 'cover: -20 enemy hit' },
+  'H': { name: 'Hill',   cost: 2, cover: 0,  label: 'high ground: +1 dmg, +10 hit' },
+  '~': { name: 'River',  cost: 3, cover: 0,  label: 'slippery: -15 hit, slow' },
+  'B': { name: 'Bridge', cost: 1, cover: 0,  label: 'dry crossing' },
+  '#': { name: 'Wall',   cost: Infinity, cover: 0, label: 'impassable, blocks shots' },
+};
+
+export const MAPS = [
   {
-    name: 'I · The Ninth Ford',
-    brief: 'Hold the ford. Break the ash-raiders before they cross.',
-    objective: 'Defeat every raider',
-    rows: [
-      '....F...~...',
-      '..F.....~.F.',
-      '....##..=...',
-      '.H..##..=..F',
-      '....F...=...',
-      '..F.....~...',
-      '....H...~.F.',
-      '......F.~...',
+    id: 'glass-ford',
+    name: '1 · The Glass Ford',
+    blurb: 'Cross the bridge. Flank the brute.',
+    difficulty: 'Warm-up',
+    sky: '#ffe9a8',
+    grid: [
+      '....F.~....',
+      '..F...~..H.',
+      '.H....B....',
+      '....F.~..F.',
+      '..F...~....',
+      '....H.~..F.',
     ],
-    party: [[1, 3], [1, 5], [2, 4], [0, 4]],
-    foes: [
-      ['raider', 9, 2], ['raider', 10, 4], ['slinger', 11, 3],
-      ['raider', 9, 5], ['brute', 10, 6],
+    heroes: [ // [class, x, y]
+      ['knight', 2, 2], ['archer', 1, 1], ['mage', 1, 4], ['healer', 0, 3],
+    ],
+    enemies: [ // [class, x, y]
+      ['brute', 8, 2], ['raider', 8, 1], ['raider', 8, 4],
+      ['slinger', 10, 0], ['hexer', 10, 5], ['lancer', 9, 3],
     ],
   },
   {
-    name: 'II · Ashwood Ambush',
-    brief: 'The wood remembers fire. Use its cover — so will they.',
-    objective: 'Defeat the ambush party',
-    rows: [
-      '.F.F....F.F.',
-      '...##..F....',
-      'F..##....H..',
-      '....F.F.....',
-      '..H....##.F.',
-      '....F..##...',
-      '.F......F.H.',
-      '...F..F.....',
+    id: 'sunken-orchard',
+    name: '2 · Sunken Orchard',
+    blurb: 'Forest cover is your shield.',
+    difficulty: 'Tricky',
+    sky: '#d8f3b0',
+    grid: [
+      '.F..#..F...',
+      '..F.~~..#F.',
+      '....~~.....',
+      '.#..BB..F..',
+      '..F.~~..H..',
+      '.H..~~.F.#.',
     ],
-    party: [[1, 6], [2, 7], [1, 4], [0, 5]],
-    foes: [
-      ['raider', 8, 2], ['slinger', 10, 1], ['hexer', 11, 3],
-      ['raider', 9, 5], ['brute', 8, 6], ['slinger', 11, 6],
+    heroes: [
+      ['knight', 1, 2], ['archer', 0, 0], ['mage', 1, 4], ['healer', 0, 3],
+    ],
+    enemies: [
+      ['brute', 8, 3], ['raider', 7, 1], ['raider', 9, 4], ['slinger', 10, 0],
+      ['hexer', 10, 2], ['lancer', 8, 5], ['raider', 6, 2],
     ],
   },
   {
-    name: 'III · The Beacon Stair',
-    brief: 'Light the beacon, or silence the Ashwarden who guards it.',
-    objective: 'Defeat the Ashwarden',
-    rows: [
-      '....##..B...',
-      '..F.##......',
-      '....~~..H...',
-      '.H..~~......',
-      '....==..F...',
-      '..F.~~......',
-      '....~~..H.F.',
-      '......F.....',
+    id: 'bannerfall-keep',
+    name: '3 · Bannerfall Keep',
+    blurb: 'Break the keep wall line.',
+    difficulty: 'Final stand',
+    sky: '#ffd9a0',
+    grid: [
+      '....#..H...',
+      '.F..#......',
+      '..H....#F..',
+      '....F..#...',
+      '.F.....#H..',
+      '....H..#...',
     ],
-    party: [[1, 4], [1, 6], [2, 5], [0, 3]],
-    foes: [
-      ['raider', 8, 3], ['hexer', 10, 2], ['slinger', 11, 5],
-      ['brute', 8, 5], ['warden', 10, 4], ['raider', 9, 6],
+    heroes: [
+      ['knight', 2, 2], ['archer', 1, 0], ['mage', 1, 5], ['healer', 0, 3],
+    ],
+    enemies: [
+      ['brute', 9, 2], ['brute', 8, 4], ['raider', 7, 1], ['raider', 7, 5],
+      ['slinger', 10, 0], ['hexer', 10, 3], ['lancer', 6, 3], ['hexer', 10, 5],
     ],
   },
 ];
-const TERRAIN = {
-  '.': { name: 'Ember plain', cost: 1, cover: 0, pass: true },
-  'F': { name: 'Ashwood — cover', cost: 2, cover: 25, pass: true },
-  'H': { name: 'Hill — +1 range, +10 hit', cost: 2, cover: 10, pass: true },
-  '~': { name: 'River — slow, exposed', cost: 3, cover: -10, pass: true },
-  '=': { name: 'Ford', cost: 1, cover: 0, pass: true },
-  '#': { name: 'Ruined wall — blocks', cost: 99, cover: 0, pass: false },
-  'B': { name: 'Beacon', cost: 1, cover: 10, pass: true },
-};
-function terrainAt(map, x, y) {
-  if (x < 0 || y < 0 || x >= 12 || y >= 8) return null;
-  return TERRAIN[map.rows[y][x]];
+
+/** Terrain char at (x,y) on a map, or '#' outside the board. */
+export function terrainAt(map, x, y) {
+  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return '#';
+  return map.grid[y][x];
 }
-function terrainCode(map, x, y) { return map.rows[y][x]; }
+
+/** Movement-point cost to enter a tile (Infinity for walls / off-board). */
+export function moveCost(map, x, y) {
+  return TERRAIN[terrainAt(map, x, y)].cost;
+}
+
+/** True when a unit may stand on the tile (terrain only; occupancy is separate). */
+export function passable(map, x, y) {
+  return moveCost(map, x, y) !== Infinity;
+}

@@ -1,61 +1,65 @@
-# EMBERLINE — Ashes of the Ninth Ford
+# SUNSPEAR — Banners of the Glass Ford
 
-[![make.fun bounty](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600.svg)](https://make.fun/c/best-turn-based-tactics-game-20261213-1600)
-[![rank](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/shania00123/best-turn-based-tactics-game-20261213-1600/rank.svg)](https://make.fun/c/best-turn-based-tactics-game-20261213-1600)
-[![reward](https://make.fun/badge/best-turn-based-tactics-game-20261213-1600/shania00123/best-turn-based-tactics-game-20261213-1600/reward.svg)](https://make.fun/c/best-turn-based-tactics-game-20261213-1600)
-Bounty: https://make.fun/c/best-turn-based-tactics-game-20261213-1600
+[![make.fun bounty](https://img.shields.io/badge/make.fun-best--turn--based--tactics--game-f59e0b)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
+[![genre](https://img.shields.io/badge/genre-turn--based%20tactics-2563eb)](https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600)
+[![license](https://img.shields.io/badge/license-MIT-16a34a)](./LICENSE)
 
-An original turn-based tactics campaign in three maps. Four heroes —
-Sera the Lancer, Tomas the Longbow, Ilya the Pyremancer, Wren the
-Mender — hold a river ford, an ashwood ambush and a beacon stair
-against ash-raiders, slingers, cinder brutes, hexers and the
-Ashwarden. It runs offline from static files with no network request.
+A bright, sunny turn-based tactics game. Four heroes — shield knight Bram, longbow
+archer Wren, ember mage Ilsa, healer Noa — hold three river crossings against raider
+bands of brutes, axe raiders, hexers, slingers and lancers. Positioning is the game:
+flank for +2 damage, MARK a target so allies hit it for +4, PIN the brute so it
+cannot charge, fight from hills (+1 dmg, +10 hit) and forest cover (-20 enemy hit),
+and never end a turn standing in the river (-15 hit).
 
-## Play
+Entry for the make.fun bounty:
+https://make.fun/bounty/best-turn-based-tactics-game-20261213-1600
 
-Open `game/index.html` in a desktop browser. Pick a map and a
-difficulty (Story / Veteran / Ashen).
+## How to play
 
-- **Turn order** — initiative by speed, shown as a strip across the
-  top; heroes and enemies interleave. The active unit is ringed gold.
-- **Move** — blue tiles are reachable; forest, hills and river cost
-  more than plain or ford, walls block. Undo a move with U.
-- **Attack** — red outline is weapon range (the Longbow needs range
-  2-3, +1 from a hill). Hover an enemy for an exact preview: damage,
-  hit chance, and every modifier named — base, high ground, cover,
-  long shot. A miss log line tells you why.
-- **Abilities** — Piercing Charge (ignores cover), Pinning Shot
-  (-2 enemy move), Ember Nova (splash), Mend (heal 10), each on a
-  cooldown shown on the unit card.
-- **Terrain** — ashwood is cover (-25 to be hit), hills grant range
-  and accuracy, rivers slow and expose, fords are safe crossings.
-- **Enemy AI** — scores every reachable tile by the shot it enables,
-  cover, and finishing wounded heroes; it hunts your Mender.
-- **Keys** — mouse click, arrows + Enter, A attack, Q ability,
-  Space wait, U undo, P pause, R restart, M mute.
+- **Click a map** on the campaign screen (or press **A / S / D**); pick Story,
+  Normal or Heroic difficulty with **1 / 2 / 3**.
+- On a hero's turn, **blue tiles are MOVE** (dotted path preview) and **red corner
+  brackets are ATTACK RANGE**. Click a blue tile to move, click a raider in range
+  to attack. Hovering a target shows the exact preview chip — damage, hit chance,
+  and every named modifier — before you commit.
+- **Q** arms the hero's ability (Shield Slam pins, Mark Shot marks, Sunburst
+  blasts a 3x3, Renew heals adjacent allies); cooldown pips show when it returns.
+- **E** ends the turn, **U** undoes a move, **arrows + Enter** play by keyboard,
+  **Tab** cycles targets, **P** pauses, **R** restarts the map, **M** mutes.
+- The strip across the top is the initiative order — fastest acts first, your
+  active hero is highlighted. Defeat every raider to win the map; lose all four
+  heroes and the ford falls.
 
-All art is drawn in code; all sound is synthesised with WebAudio.
+Terrain matters: forest slows and covers, hills boost ranged fire, rivers are
+slow and slippery, bridges are dry crossings, and stone walls block shots.
+Raiders fight back with tile-scoring AI — they finish wounded heroes, take cover
+and high ground, charge for bonus damage, and hexers curse your aim.
 
-## Files
+## Run it
 
-- `game/index.html` — the page; opens the campaign
-- `game/src/maps.js` — three campaign maps, terrain table
-- `game/src/units.js` — nine unit classes, weapons, abilities
-- `game/src/pathfinding.js` — Dijkstra movement, range geometry
-- `game/src/combat.js` — hit maths with named reasons, previews
-- `game/src/enemy-ai.js` — tile-scoring enemy planner
-- `game/src/board-painter.js` — terrain, overlays, silhouettes
-- `game/src/hud-panels.js` — turn-order strip, preview, log, buttons
-- `game/src/screens.js` — title/campaign, victory, defeat, pause
-- `game/src/audio-synth.js` — WebAudio effects, no assets
-- `game/src/main.js` — state machine, initiative turns, input
-- `main.ts` — copies `game/` and `screenshots/` to the output
-  directory and writes `dossier.json`
-- `vendor/` — make.fun game dossier library copy
-- `screenshots/` — browser renders of the game; first by name is cover
-- `LICENSE` — MIT license
+```sh
+node serve.ts          # then open http://localhost:8080
+node main.ts           # hand-in: copies game/ + screenshots/ to /output + dossier.json
+```
 
-## Originality
+No assets, no network, no build step: one 1280x480 canvas, WebAudio synth sound,
+deterministic seeded battles. Screenshot states live at `?shot=cover|combo|
+campaign|victory` (see `shots.json`).
 
-Name, heroes, maps, art drawn in code and sounds generated in code
-are original to this entry.
+## Layout
+
+- `game/index.html` — the page
+- `game/src/maps.js` — three campaign maps and terrain rules
+- `game/src/units.js` — four hero classes, five raider types, abilities
+- `game/src/pathfinding.js` — Dijkstra move range, path arrow, range rings, LOS
+- `game/src/combat.js` — exact damage/hit preview with named modifiers, resolution
+- `game/src/battle-engine.js` — battle state, initiative queue, status timers
+- `game/src/enemy-ai.js` — tile-scoring AI (damage, kills, cover, exposure, charge)
+- `game/src/board-painter.js` — terrain, MOVE/range overlays, class silhouettes
+- `game/src/hud-panels.js` — objective, turn-order strip, hero card, preview chip
+- `game/src/screens.js` — campaign select, victory/defeat, pause
+- `game/src/audio-synth.js` — WebAudio synth effects, no audio files
+- `game/src/main.js` — input, animation queue, enemy phase, screenshot states
+- `main.ts` — deterministic hand-in program; `vendor/makefun-game.ts` — make.fun lib
+
+MIT licensed.

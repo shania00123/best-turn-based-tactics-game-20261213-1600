@@ -1,38 +1,46 @@
-// EMBERLINE sound: WebAudio synthesis only, no assets, mutable with M.
-'use strict';
-const SoundKit = {
-  ctx: null, muted: false,
-  ensure() {
-    if (!this.ctx && typeof AudioContext !== 'undefined') {
-      try { this.ctx = new AudioContext(); } catch (e) { this.ctx = null; }
-    }
-    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
-  },
-  tone(freq, dur, type, gain, slideTo) {
-    if (this.muted) return;
-    this.ensure();
-    if (!this.ctx) return;
-    const t = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
-    osc.type = type || 'sine';
-    osc.frequency.setValueAtTime(freq, t);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-    g.gain.setValueAtTime(gain || 0.08, t);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    osc.connect(g).connect(this.ctx.destination);
-    osc.start(t); osc.stop(t + dur + 0.02);
-  },
-  select() { this.tone(660, 0.07, 'triangle', 0.05); },
-  step() { this.tone(180, 0.05, 'square', 0.02); },
-  swing() { this.tone(900, 0.14, 'sawtooth', 0.04, 240); },
-  hit() { this.tone(140, 0.18, 'square', 0.09, 70); },
-  miss() { this.tone(1200, 0.12, 'sine', 0.04, 500); },
-  heal() { this.tone(520, 0.25, 'sine', 0.06, 880); },
-  nova() { this.tone(90, 0.45, 'sawtooth', 0.12, 40); },
-  turn() { this.tone(440, 0.09, 'triangle', 0.05); },
-  victory() { [523, 659, 784, 1046].forEach((f, i) =>
-    setTimeout(() => this.tone(f, 0.35, 'triangle', 0.08), i * 140)); },
-  defeat() { [392, 330, 262].forEach((f, i) =>
-    setTimeout(() => this.tone(f, 0.4, 'triangle', 0.08), i * 180)); },
+// audio-synth.js — tiny WebAudio synth: no audio assets, every sound is an oscillator
+// envelope. Move blips, bow twang, sword clang, sunburst boom, heal chime, victory
+// arpeggio. Created lazily on first user gesture; M mutes.
+
+let ctx = null;
+let muted = false;
+
+export function setMuted(value) { muted = value; }
+export function isMuted() { return muted; }
+
+function ensureCtx() {
+  if (!ctx) {
+    try { ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+    catch { ctx = null; }
+  }
+  if (ctx && ctx.state === 'suspended') ctx.resume();
+  return ctx;
+}
+
+function tone(freq, dur, type = 'sine', gain = 0.12, slideTo = null, delay = 0) {
+  if (muted || !ensureCtx()) return;
+  const t0 = ctx.currentTime + delay;
+  const osc = ctx.createOscillator();
+  const amp = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo), t0 + dur);
+  amp.gain.setValueAtTime(gain, t0);
+  amp.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(amp).connect(ctx.destination);
+  osc.start(t0); osc.stop(t0 + dur + 0.02);
+}
+
+export const sfx = {
+  select: () => tone(660, 0.07, 'triangle', 0.06),
+  move:   () => tone(330, 0.12, 'triangle', 0.07, 440),
+  shoot:  () => tone(900, 0.16, 'sawtooth', 0.05, 240),
+  clang:  () => { tone(1560, 0.14, 'square', 0.05); tone(2100, 0.1, 'square', 0.035, null, 0.02); },
+  boom:   () => tone(160, 0.45, 'sine', 0.22, 45),
+  heal:   () => { tone(784, 0.16, 'sine', 0.09); tone(1175, 0.22, 'sine', 0.09, null, 0.1); },
+  miss:   () => tone(500, 0.18, 'sine', 0.06, 220),
+  death:  () => tone(220, 0.35, 'triangle', 0.12, 70),
+  turn:   () => tone(523, 0.1, 'triangle', 0.07),
+  victory:() => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.28, 'triangle', 0.11, null, i * 0.14)),
+  defeat: () => [392, 330, 262].forEach((f, i) => tone(f, 0.32, 'triangle', 0.11, null, i * 0.18)),
 };

@@ -1,344 +1,432 @@
-// EMBERLINE main: state machine, initiative turns, input, shot staging.
-'use strict';
+// main.js — SUNSPEAR game shell: screen state (campaign / battle / pause / end),
+// mouse + keyboard input, the animation job queue (unit slides, projectiles,
+// floaters, banners), enemy-phase driver using enemy-ai.js, undo-move, and the
+// deterministic ?shot= states used for the entry screenshots.
+
+import { COLS, ROWS } from './maps.js';
+import { CLASSES, living, unitAt } from './units.js';
+import { reachableTiles, pathTo, rangeTiles, key } from './pathfinding.js';
+import { canTarget, preview, resolveAction, modeRange } from './combat.js';
+import { createBattle, currentUnit, advanceTurn, applyMove, checkEnd } from './battle-engine.js';
+import { chooseAction } from './enemy-ai.js';
+import { BOARD, tileCenter, drawBoard } from './board-painter.js';
+import { BTN, inRect, drawTopBar, drawSidePanel, drawPreviewChip, drawLegend, drawBanner } from './hud-panels.js';
+import { CAMPAIGN_CARDS, DIFF_RECTS, END_BTNS, drawCampaign, drawEndScreen, drawPause } from './screens.js';
+import { sfx, setMuted, isMuted } from './audio-synth.js';
+
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-function mulberry(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+const statusEl = document.getElementById('status');
 const params = new URLSearchParams(location.search);
-const state = {
-  screen: 'title', mapIndex: 0, map: MAPS[0], units: [], queue: [], active: null,
-  round: 1, mode: 'move', reach: null, hover: null, inspect: null, previewTarget: null,
-  log: [], floaters: [], buttons: [], banner: null, frame: 0, difficulty: 2,
-  unlocked: 0, paused: false, enemyTimer: 0, rng: mulberry(20261213),
-  undoFrom: null, cursor: [1, 3],
+const SHOT = params.get('shot');
+
+const G = {
+  screen: 'campaign', diffIdx: 1, hoverCard: -1,
+  state: null, mode: 'attack', hoverTile: null, cursor: null,
+  jobs: [], floaters: [], explosions: [], projectiles: [], offsets: new Map(),
+  banner: null, undoSnap: null, paused: false, enemyTimer: 0, time: 0,
+  callouts: null, shotPreviewTarget: null, shotPath: null,
 };
-function startMap(index) {
-  state.mapIndex = index;
-  state.map = MAPS[index];
-  state.units = [];
-  PARTY_ORDER.forEach((kind, i) => {
-    const [x, y] = state.map.party[i];
-    state.units.push(makeUnit(kind, x, y, state.difficulty));
-  });
-  for (const [kind, x, y] of state.map.foes) state.units.push(makeUnit(kind, x, y, state.difficulty));
-  state.round = 1;
-  state.log = [state.map.brief, 'Objective: ' + state.map.objective + '.'];
-  state.floaters = [];
-  state.screen = 'battle';
-  state.paused = false;
-  beginRound();
-  showBanner(state.map.name);
+
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = Math.round(canvas.clientWidth * dpr);
+  canvas.height = Math.round(canvas.clientHeight * dpr);
 }
-function beginRound() {
-  state.queue = state.units.filter(u => !u.dead)
-    .sort((a, b) => unitClass(b).speed - unitClass(a).speed || a.id - b.id);
-  for (const u of state.units) { u.moved = false; u.acted = false; }
-  nextTurn();
+addEventListener('resize', resize); resize();
+
+const active = () => (G.state ? currentUnit(G.state) : null);
+const heroTurn = () => G.state && G.state.phase === 'battle' && active()?.side === 'hero';
+const busy = () => G.jobs.length > 0;
+
+// ------------------------------------------------------------ battle flow ---
+function startBattle(mapIdx) {
+  G.state = createBattle(mapIdx, G.diffIdx, 7);
+  G.screen = 'battle'; G.mode = 'attack'; G.undoSnap = null;
+  G.floaters = []; G.explosions = []; G.projectiles = []; G.jobs = [];
+  G.callouts = null; G.shotPreviewTarget = null; G.shotPath = null;
+  announceTurn();
 }
-function showBanner(text) { state.banner = { text, ttl: 85 }; }
-function nextTurn() {
-  if (checkEnd()) return;
-  state.queue = state.queue.filter(u => !u.dead);
-  if (!state.queue.length) {
-    state.round++;
-    for (const u of state.units) if (u.cdLeft > 0) u.cdLeft--;
-    state.log.push('— Round ' + state.round + ' —');
-    beginRound();
-    return;
-  }
-  state.active = state.queue[0];
-  state.mode = 'move';
-  state.previewTarget = null;
-  state.inspect = state.active;
-  state.undoFrom = null;
-  state.reach = reachableTiles(state.map, state.units, state.active);
-  state.cursor = [state.active.x, state.active.y];
-  if (state.active.side === 'foe') {
-    state.enemyTimer = params.has('shot') ? 0 : 42;
-    if (state.enemyTimer === 0) runEnemyTurn();
+function announceTurn() {
+  const u = active();
+  if (!u || G.state.phase !== 'battle') return;
+  G.mode = 'attack'; G.undoSnap = null;
+  G.cursor = { x: u.x, y: u.y };
+  statusEl.textContent = `${u.name}'s turn. ${G.state.log[G.state.log.length - 1] || ''}`;
+  if (u.side === 'enemy') {
+    G.banner = { text: 'ENEMY PHASE', sub: `${u.name} is moving…`, color: 'rgba(185,28,28,0.92)', t: 0, dur: 0.9 };
+    G.enemyTimer = 0.85;
   } else {
-    SoundKit.turn();
+    sfx.turn();
   }
 }
-function endActiveTurn() {
-  const u = state.active;
-  if (u && u.pinned > 0) u.pinned = 0;
-  state.queue.shift();
-  state.active = null;
-  nextTurn();
+function endCurrentTurn() {
+  if (!G.state || G.state.phase !== 'battle') return;
+  advanceTurn(G.state);
+  if (G.state.phase !== 'battle') { finishBattle(); return; }
+  announceTurn();
 }
-function checkEnd() {
-  const foes = state.units.some(u => u.side === 'foe' && !u.dead);
-  const heroes = state.units.some(u => u.side === 'party' && !u.dead);
-  if (state.screen !== 'battle') return true;
-  if (!foes) {
-    state.screen = 'victory';
-    state.unlocked = Math.max(state.unlocked, Math.min(2, state.mapIndex + 1));
-    SoundKit.victory();
-    return true;
-  }
-  if (!heroes) { state.screen = 'defeat'; SoundKit.defeat(); return true; }
-  return false;
+function finishBattle() {
+  G.banner = null;
+  if (G.state.phase === 'victory') sfx.victory(); else sfx.defeat();
+  statusEl.textContent = G.state.phase === 'victory' ? 'Victory!' : 'Defeat.';
 }
-function runEnemyTurn() {
-  const foe = state.active;
-  if (!foe || foe.dead) { endActiveTurn(); return; }
-  const plan = planEnemyTurn(state, foe);
-  foe.x = plan.moveTo[0]; foe.y = plan.moveTo[1]; foe.moved = true;
-  SoundKit.step();
-  if (plan.target && !plan.target.dead) {
-    SoundKit.swing();
-    const res = resolveAttack(state, foe, plan.target, null);
-    if (res.hit) SoundKit.hit(); else SoundKit.miss();
-  } else {
-    state.log.push(unitLabel(foe) + ' advances.');
-  }
-  foe.acted = true;
-  if (!checkEnd()) endActiveTurn();
+function maybeAutoEnd() {
+  const u = active();
+  if (u && u.side === 'hero' && u.acted && u.moveLeft <= 0 && !busy())
+    G.jobs.push({ t: 0.45, update() {}, done: endCurrentTurn });
 }
-function tryMove(x, y) {
-  const u = state.active;
-  if (!u || u.side !== 'party' || u.moved || !state.reach) return false;
-  if (!state.reach.dist.has(tileKey(x, y))) return false;
-  state.undoFrom = [u.x, u.y];
-  u.x = x; u.y = y; u.moved = true;
-  state.mode = 'attack';
-  SoundKit.step();
-  state.log.push(unitLabel(u) + ' moves to ' + terrainAt(state.map, x, y).name.toLowerCase() + '.');
-  return true;
+
+// ------------------------------------------------------------- animation ----
+function slideUnit(unit, path, cost, done) {
+  const pts = path.map(p => tileCenter(p.x, p.y));
+  const job = { t: 0, dur: Math.max(0.18, (path.length - 1) * 0.13),
+    update(dt) {
+      job.t += dt;
+      const k = Math.min(1, job.t / job.dur) * (pts.length - 1);
+      const i = Math.min(pts.length - 2, Math.floor(k));
+      const frac = k - i;
+      const x = pts[i].x + (pts[i + 1].x - pts[i].x) * frac;
+      const y = pts[i].y + (pts[i + 1].y - pts[i].y) * frac;
+      const home = tileCenter(unit.x, unit.y);
+      G.offsets.set(unit.id, { x: x - home.x, y: y - home.y });
+      if (job.t >= job.dur) { G.offsets.delete(unit.id); job.finished = true; }
+    },
+    done };
+  applyMove(G.state, unit, path, cost); // logical position first; offset animates the rest
+  sfx.move();
+  G.jobs.push(job);
 }
-function tryStrike(target) {
-  const u = state.active;
-  if (!u || u.side !== 'party' || u.acted || !target || target.dead) return false;
-  const ability = state.mode === 'ability' ? abilityFor(u) : null;
-  if (ability === 'mend') {
-    if (target.side !== 'party' || manhattan(u, target) > 2) return false;
-    target.hp = Math.min(target.maxHp, target.hp + 10);
-    target.flash = 10;
-    state.floaters.push({ x: target.x, y: target.y, text: '+10', color: '#7ee08a', ttl: 50 });
-    state.log.push(unitLabel(u) + ' mends ' + unitLabel(target) + ' for 10.');
-    SoundKit.heal();
-  } else {
-    if (target.side !== 'foe' || !inWeaponRange(state.map, u, target)) return false;
-    SoundKit.swing();
-    if (ability === 'nova') SoundKit.nova();
-    const res = resolveAttack(state, u, target, ability);
-    if (res.hit) SoundKit.hit(); else SoundKit.miss();
-  }
-  if (ability) u.cdLeft = unitClass(u).cd;
-  u.acted = true;
-  state.previewTarget = null;
-  if (!checkEnd()) endActiveTurn();
-  return true;
+function shootFx(from, to, color) {
+  const a = tileCenter(from.x, from.y), b = tileCenter(to.x, to.y);
+  const proj = { x1: a.x, y1: a.y - 30, x2: b.x, y2: b.y - 30, t: 0, color };
+  G.projectiles.push(proj);
+  G.jobs.push({ t: 0, dur: 0.32,
+    update(dt) { proj.t += dt / 0.32; if (proj.t >= 1) this.finished = true; },
+    done() { G.projectiles = G.projectiles.filter(p => p !== proj); } });
 }
-function pressButton(id) {
-  const u = state.active;
-  SoundKit.select();
-  if (id.startsWith('map')) { startMap(Number(id.slice(3))); return; }
-  if (id === 'next') { startMap(Math.min(2, state.mapIndex + 1)); return; }
-  if (id === 'retry') { startMap(state.mapIndex); return; }
-  if (id === 'title') { state.screen = 'title'; return; }
-  if (!u || u.side !== 'party') return;
-  if (id === 'attack') state.mode = 'attack';
-  if (id === 'ability' && abilityReady(u)) state.mode = 'ability';
-  if (id === 'wait') { state.log.push(unitLabel(u) + ' waits.'); endActiveTurn(); }
-  if (id === 'undo' && state.undoFrom && !u.acted) {
-    u.x = state.undoFrom[0]; u.y = state.undoFrom[1];
-    u.moved = false; state.mode = 'move';
-    state.reach = reachableTiles(state.map, state.units, u);
-  }
-}
-function tileFromEvent(e) {
-  const r = canvas.getBoundingClientRect();
-  const px = (e.clientX - r.left) * (1280 / r.width);
-  const py = (e.clientY - r.top) * (480 / r.height);
-  return [px, py];
-}
-canvas.addEventListener('mousemove', e => {
-  const [px, py] = tileFromEvent(e);
-  const tx = Math.floor((px - OX) / TILE), ty = Math.floor((py - OY) / TILE);
-  if (tx >= 0 && tx < 12 && ty >= 0 && ty < 8) {
-    state.hover = [tx, ty];
-    state.cursor = [tx, ty];
-    updateHoverTarget(tx, ty);
-  } else state.hover = null;
-});
-function updateHoverTarget(tx, ty) {
-  const u = state.active;
-  const occ = unitAt(state.units, tx, ty);
-  if (occ) state.inspect = occ;
-  state.previewTarget = null;
-  if (!u || u.side !== 'party' || u.acted || !occ) return;
-  const ability = state.mode === 'ability' ? abilityFor(u) : null;
-  if (ability === 'mend') {
-    if (occ.side === 'party' && manhattan(u, occ) <= 2) state.previewTarget = occ;
-  } else if (occ.side === 'foe' && inWeaponRange(state.map, u, occ) &&
-             (state.mode === 'attack' || state.mode === 'ability' || u.moved)) {
-    state.previewTarget = occ;
-  }
-}
-canvas.addEventListener('click', e => {
-  SoundKit.ensure();
-  const [px, py] = tileFromEvent(e);
-  for (const b of state.buttons) {
-    if (b.enabled && px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
-      pressButton(b.id); return;
+function applyEvents(events, attacker) {
+  for (const ev of events) {
+    const c = ev.unit ? tileCenter(ev.unit.x, ev.unit.y) : null;
+    if (ev.type === 'damage') {
+      G.floaters.push({ x: c.x, y: c.y - 44, text: `-${ev.amount}`, color: '#dc2626', size: 30, t: 0 });
+      sfx.clang();
+    } else if (ev.type === 'heal') {
+      G.floaters.push({ x: c.x, y: c.y - 44, text: `+${ev.amount}`, color: '#16a34a', size: 28, t: 0 });
+      sfx.heal();
+    } else if (ev.type === 'miss') {
+      G.floaters.push({ x: c.x, y: c.y - 48, text: ev.text, color: '#ffffff', size: 24, t: 0 });
+      sfx.miss();
+    } else if (ev.type === 'status') {
+      G.floaters.push({ x: c.x, y: c.y - 66, text: ev.text, color: '#facc15', size: 21, t: 0 });
+    } else if (ev.type === 'death') {
+      G.floaters.push({ x: c.x, y: c.y - 30, text: '☠', color: '#292524', size: 34, t: 0 });
+      sfx.death();
+    } else if (ev.type === 'banner') {
+      G.banner = { text: ev.text, sub: 'MARKED + PINNED = +4 DMG combo',
+                   color: 'rgba(194,65,12,0.94)', t: 0, dur: 1.3 };
+      if (attacker) G.explosions.push({ x: ev.unit?.x ?? attacker.x, y: ev.unit?.y ?? attacker.y, t: 0 });
+      sfx.boom();
     }
   }
-  if (state.screen !== 'battle' || state.paused) return;
-  const tx = Math.floor((px - OX) / TILE), ty = Math.floor((py - OY) / TILE);
-  if (tx < 0 || tx >= 12 || ty < 0 || ty >= 8) return;
-  const occ = unitAt(state.units, tx, ty);
-  if (occ) state.inspect = occ;
-  if (state.previewTarget && occ && occ.id === state.previewTarget.id) { tryStrike(occ); return; }
-  if (occ && occ.side === 'foe' && tryStrike(occ)) return;
-  if (occ && state.mode === 'ability' && tryStrike(occ)) return;
-  tryMove(tx, ty);
-});
-document.addEventListener('keydown', e => {
-  const k = e.key.toLowerCase();
-  if (k === 'm') { SoundKit.muted = !SoundKit.muted; return; }
-  if (state.screen === 'title') {
-    if (k === '1' || k === '2' || k === '3') state.difficulty = Number(k);
-    if (k === 'enter') startMap(state.unlocked);
-    return;
-  }
-  if (state.screen === 'victory' || state.screen === 'defeat') {
-    if (k === 'enter') pressButton(state.screen === 'victory' && state.mapIndex < 2 ? 'next' : 'retry');
-    if (k === 'escape') state.screen = 'title';
-    return;
-  }
-  if (k === 'p') { state.paused = !state.paused; return; }
-  if (state.paused) {
-    if (k === 'r') startMap(state.mapIndex);
-    if (k === 'escape') { state.paused = false; state.screen = 'title'; }
-    return;
-  }
-  if (k === 'r') { startMap(state.mapIndex); return; }
-  if (k === 'escape') { state.mode = 'move'; state.previewTarget = null; return; }
-  const dirs = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1],
-    a: null, d: null, w: null, s: null };
-  if (dirs[k]) {
-    state.cursor = [Math.max(0, Math.min(11, state.cursor[0] + dirs[k][0])),
-                    Math.max(0, Math.min(7, state.cursor[1] + dirs[k][1]))];
-    state.hover = state.cursor;
-    updateHoverTarget(state.cursor[0], state.cursor[1]);
-    e.preventDefault();
-    return;
-  }
-  if (k === 'a') pressButton('attack');
-  else if (k === 'q') pressButton('ability');
-  else if (k === 'u') pressButton('undo');
-  else if (k === ' ' || k === 'enter') {
-    const [tx, ty] = state.cursor;
-    const occ = unitAt(state.units, tx, ty);
-    if (k === 'enter' && occ && tryStrike(occ)) return;
-    if (k === 'enter' && tryMove(tx, ty)) return;
-    if (k === ' ') pressButton('wait');
-    e.preventDefault();
-  }
-});
-function draw() {
-  state.frame++;
-  ctx.fillStyle = '#141a20'; ctx.fillRect(0, 0, 1280, 480);
-  if (state.screen === 'title') { drawTitle(ctx, state); return; }
-  if (state.screen === 'victory' || state.screen === 'defeat') {
-    drawTurnOrder(ctx, state);
-    drawEndScreen(ctx, state);
-    return;
-  }
-  drawTurnOrder(ctx, state);
-  drawTerrain(ctx, state.map, state.frame);
-  drawOverlays(ctx, state);
-  drawUnits(ctx, state);
-  drawSidePanel(ctx, state);
-  drawBanner(ctx, state);
-  if (state.paused) drawPause(ctx, state);
+  checkEnd(G.state);
 }
-function tick() {
-  if (state.banner && state.banner.ttl > 0) state.banner.ttl--;
-  for (const f of state.floaters) f.ttl--;
-  state.floaters = state.floaters.filter(f => f.ttl > 0);
-  for (const u of state.units) if (u.flash > 0) u.flash--;
-  if (state.screen === 'battle' && !state.paused && state.active &&
-      state.active.side === 'foe' && state.enemyTimer > 0) {
-    state.enemyTimer--;
-    if (state.enemyTimer === 0) runEnemyTurn();
+function performAction(unit, target, mode, after) {
+  const ranged = modeRange(unit, mode)[1] > 1 || unit.cls === 'mage';
+  const doResolve = () => {
+    if (unit.cls === 'mage' && mode === 'ability')
+      G.explosions.push({ x: target.x, y: target.y, t: 0 });
+    const events = resolveAction(G.state, unit, target, mode, G.state.rng);
+    applyEvents(events, unit);
+    G.jobs.push({ t: 0, dur: 0.55, update(dt) { if ((this.t += dt) >= this.dur) this.finished = true; },
+                  done: after });
+  };
+  if (ranged && target.id !== unit.id) {
+    sfx.shoot();
+    shootFx(unit, target, unit.cls === 'mage' ? '#f97316' : unit.cls === 'hexer' ? '#a855f7' : '#facc15');
+    G.jobs.push({ t: 0, dur: 0.01, update() { this.finished = true; }, done: doResolve });
+  } else doResolve();
+}
+
+// -------------------------------------------------------------- enemy AI ----
+function runEnemyTurn() {
+  const unit = active();
+  if (!unit || unit.side !== 'enemy' || G.state.phase !== 'battle') return;
+  const plan = chooseAction(G.state, unit);
+  const act = () => {
+    if (plan.action.mode === 'wait' || G.state.phase !== 'battle') { endCurrentTurn(); return; }
+    const target = G.state.units.find(u => u.id === plan.action.targetId);
+    if (target && canTarget(G.state, unit, target, plan.action.mode))
+      performAction(unit, target, plan.action.mode, endCurrentTurn);
+    else endCurrentTurn();
+  };
+  if (plan.moveTo) slideUnit(unit, plan.moveTo.path, plan.moveTo.cost, act);
+  else act();
+}
+
+// ----------------------------------------------------------------- input ----
+function tileAt(px, py) {
+  const x = Math.floor((px - BOARD.x) / BOARD.tileW);
+  const y = Math.floor((py - BOARD.y) / BOARD.tileH);
+  return x >= 0 && y >= 0 && x < COLS && y < ROWS ? { x, y } : null;
+}
+function heroClickTile(tile) {
+  const unit = active();
+  if (!unit || busy() || G.state.phase !== 'battle') return;
+  const target = unitAt(G.state, tile.x, tile.y);
+  if (target && canTarget(G.state, unit, target, G.mode)) {
+    performAction(unit, target, G.mode, () => { G.mode = 'attack'; maybeAutoEnd(); });
+    return;
+  }
+  if (G.mode === 'ability') { G.mode = 'attack'; return; }
+  if (unit.moveLeft > 0 && !target) {
+    const reach = reachableTiles(G.state, unit);
+    const node = reach.get(key(tile.x, tile.y));
+    if (node && node.cost > 0) {
+      if (!unit.acted && !G.undoSnap)
+        G.undoSnap = { x: unit.x, y: unit.y, moveLeft: unit.moveLeft,
+                       movedDist: unit.movedDist, hasMoved: unit.hasMoved };
+      slideUnit(unit, pathTo(reach, tile.x, tile.y), node.cost, maybeAutoEnd);
+    }
+  }
+}
+function toggleAbility() {
+  const unit = active();
+  if (!heroTurn() || busy() || unit.acted) return;
+  const ability = CLASSES[unit.cls].ability;
+  if (ability.cd === 0 || unit.cd > 0) { sfx.miss(); return; }
+  if (ability.instant) { // Renew fires immediately
+    performAction(unit, unit, 'ability', maybeAutoEnd);
+    return;
+  }
+  G.mode = G.mode === 'ability' ? 'attack' : 'ability';
+  sfx.select();
+}
+function undoMove() {
+  const unit = active();
+  if (!heroTurn() || busy() || !G.undoSnap || unit.acted) return;
+  Object.assign(unit, G.undoSnap);
+  G.undoSnap = null;
+  sfx.select();
+}
+
+canvas.addEventListener('pointermove', e => {
+  const { x, y } = toGame(e);
+  G.hoverTile = tileAt(x, y);
+  G.hoverCard = CAMPAIGN_CARDS.findIndex(r => inRect(r, x, y));
+});
+canvas.addEventListener('pointerdown', e => {
+  const { x, y } = toGame(e);
+  if (G.screen === 'campaign') {
+    const di = DIFF_RECTS.findIndex(r => inRect(r, x, y));
+    if (di >= 0) { G.diffIdx = di; sfx.select(); return; }
+    const ci = CAMPAIGN_CARDS.findIndex(r => inRect(r, x, y));
+    if (ci >= 0) startBattle(ci);
+    return;
+  }
+  if (inRect(BTN.pause, x, y)) { G.paused = !G.paused; return; }
+  if (inRect(BTN.mute, x, y)) { setMuted(!isMuted()); return; }
+  if (G.paused) return;
+  if (G.state.phase !== 'battle') {
+    if (inRect(END_BTNS.next, x, y))
+      (G.state.phase === 'victory' && G.state.mapIdx < 2) ? startBattle(G.state.mapIdx + 1)
+                                                           : (G.screen = 'campaign');
+    else if (inRect(END_BTNS.replay, x, y)) startBattle(G.state.mapIdx);
+    else if (inRect(END_BTNS.menu, x, y)) G.screen = 'campaign';
+    return;
+  }
+  if (!heroTurn() || busy()) return;
+  if (inRect(BTN.ability, x, y)) { toggleAbility(); return; }
+  if (inRect(BTN.endTurn, x, y)) { endCurrentTurn(); return; }
+  if (inRect(BTN.undo, x, y)) { undoMove(); return; }
+  const tile = tileAt(x, y);
+  if (tile) { G.cursor = tile; heroClickTile(tile); }
+});
+function toGame(e) {
+  const rect = canvas.getBoundingClientRect();
+  return { x: (e.clientX - rect.left) / rect.width * 1280,
+           y: (e.clientY - rect.top) / rect.height * 480 };
+}
+
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'm') { setMuted(!isMuted()); return; }
+  if (G.screen === 'campaign') {
+    if (['1', '2', '3'].includes(k)) G.diffIdx = Number(k) - 1;
+    if (k === 'a') startBattle(0);
+    if (k === 's') startBattle(1);
+    if (k === 'd') startBattle(2);
+    return;
+  }
+  if (k === 'p' || k === 'escape') { G.paused = !G.paused; return; }
+  if (G.paused) return;
+  if (k === 'r') { startBattle(G.state.mapIdx); return; }
+  if (G.state.phase !== 'battle') {
+    if (k === 'enter' || k === ' ')
+      (G.state.phase === 'victory' && G.state.mapIdx < 2) ? startBattle(G.state.mapIdx + 1)
+                                                           : (G.screen = 'campaign');
+    return;
+  }
+  if (!heroTurn() || busy()) return;
+  const cursor = G.cursor || { x: active().x, y: active().y };
+  if (k === 'arrowleft') cursor.x = Math.max(0, cursor.x - 1);
+  else if (k === 'arrowright') cursor.x = Math.min(COLS - 1, cursor.x + 1);
+  else if (k === 'arrowup') cursor.y = Math.max(0, cursor.y - 1);
+  else if (k === 'arrowdown') cursor.y = Math.min(ROWS - 1, cursor.y + 1);
+  else if (k === 'enter' || k === ' ') { heroClickTile(cursor); e.preventDefault(); }
+  else if (k === 'q') toggleAbility();
+  else if (k === 'e') endCurrentTurn();
+  else if (k === 'u') undoMove();
+  else if (k === 'tab') {
+    e.preventDefault();
+    const targets = living(G.state, 'enemy').filter(t => canTarget(G.state, active(), t, G.mode));
+    if (targets.length) {
+      const idx = targets.findIndex(t => t.x === cursor.x && t.y === cursor.y);
+      const next = targets[(idx + 1) % targets.length];
+      G.cursor = { x: next.x, y: next.y };
+    }
+    return;
+  } else return;
+  G.cursor = cursor;
+  G.hoverTile = cursor;
+});
+
+// ------------------------------------------------------------------ view ----
+function buildView() {
+  const state = G.state, unit = active();
+  const view = { state, active: unit, mode: G.mode, time: G.time, muted: isMuted(),
+                 floaters: G.floaters, explosions: G.explosions, projectiles: G.projectiles,
+                 offsets: G.offsets, hoverTile: G.hoverTile, cursor: G.cursor,
+                 activeId: unit?.id, callouts: G.callouts, canUndo: !!G.undoSnap && !unit?.acted };
+  if (state.phase === 'battle' && unit && unit.side === 'hero' && !busy()) {
+    if (unit.moveLeft > 0 && G.mode === 'attack') {
+      view.moveTiles = reachableTiles(state, unit);
+      if (G.shotPath) view.pathTiles = G.shotPath;
+      else if (G.hoverTile && !unitAt(state, G.hoverTile.x, G.hoverTile.y)) {
+        const node = view.moveTiles.get(key(G.hoverTile.x, G.hoverTile.y));
+        if (node && node.cost > 0) view.pathTiles = pathTo(view.moveTiles, G.hoverTile.x, G.hoverTile.y);
+      }
+    }
+    if (!unit.acted) view.rangeTiles = rangeTiles(unit.x, unit.y, modeRange(unit, G.mode));
+    const hoverUnit = G.shotPreviewTarget ||
+      (G.hoverTile ? unitAt(state, G.hoverTile.x, G.hoverTile.y) : null);
+    if (hoverUnit && !unit.acted && canTarget(state, unit, hoverUnit, G.mode)) {
+      view.preview = { p: preview(state, unit, hoverUnit, G.mode), target: hoverUnit };
+      view.aimFrom = unit; view.aimTo = hoverUnit;
+    }
+  }
+  return view;
+}
+
+function draw() {
+  ctx.setTransform(canvas.width / 1280, 0, 0, canvas.height / 480, 0, 0);
+  ctx.fillStyle = '#fef9c3'; ctx.fillRect(0, 0, 1280, 480);
+  if (G.screen === 'campaign') { drawCampaign(ctx, G); return; }
+  const view = buildView();
+  drawTopBar(ctx, view);
+  drawBoard(ctx, view);
+  drawLegend(ctx);
+  if (G.state.phase === 'battle') drawSidePanel(ctx, view);
+  drawPreviewChip(ctx, view);
+  drawBanner(ctx, G.banner);
+  if (G.state.phase !== 'battle') drawEndScreen(ctx, view);
+  if (G.paused) drawPause(ctx);
+}
+
+// ------------------------------------------------------------------- loop ---
+let last = performance.now();
+function frame(now) {
+  const dt = SHOT ? 0 : Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!G.paused && dt > 0) {
+    G.time += dt;
+    if (G.jobs.length) {
+      const job = G.jobs[0];
+      job.update(dt);
+      if (job.finished) { G.jobs.shift(); job.done?.(); }
+    } else if (G.screen === 'battle' && G.state?.phase === 'battle' &&
+               active()?.side === 'enemy') {
+      G.enemyTimer -= dt;
+      if (G.enemyTimer <= 0) runEnemyTurn();
+    }
+    for (const f of G.floaters) f.t += dt;
+    G.floaters = G.floaters.filter(f => f.t < 1.15);
+    for (const ex of G.explosions) ex.t += dt * 1.6;
+    G.explosions = G.explosions.filter(ex => ex.t < 1);
+    if (G.banner) { G.banner.t += dt; if (G.banner.t > G.banner.dur) G.banner = null; }
+    if (G.state) for (const u of G.state.units) if (u.flash > 0) u.flash -= dt;
   }
   draw();
-  requestAnimationFrame(tick);
+  requestAnimationFrame(frame);
 }
-// Deterministic staged scenes for screenshots: real game state, real renders.
+
+// ------------------------------------------------------- screenshot states --
+// Deterministic staged battles for the entry screenshots (?shot=cover|combo|
+// campaign|victory). Positions/statuses are set on real battle state, so every
+// number on screen comes from the same preview maths the player uses.
 function stageShot(name) {
-  state.rng = mulberry(42);
-  if (name === 'title') { state.unlocked = 2; state.screen = 'title'; return; }
-  if (name === 'battle') {
-    startMap(0);
-    state.banner = null;
-    // Advance to Tomas (longbow) with a raider in range for the preview.
-    const tomas = state.units.find(u => u.kind === 'longbow');
-    const raider = state.units.find(u => u.kind === 'raider');
-    tomas.x = 1; tomas.y = 3;               // on the hill: +1 range
-    raider.x = 4; raider.y = 2; raider.hp = 13;
-    const brute = state.units.find(u => u.kind === 'brute');
-    brute.x = 8; brute.y = 5;
-    const sera = state.units.find(u => u.kind === 'lancer');
-    sera.x = 2; sera.y = 4; sera.hp = 19;
-    state.queue = state.units.filter(u => !u.dead)
-      .sort((a, b) => unitClass(b).speed - unitClass(a).speed || a.id - b.id);
-    state.active = tomas;
-    tomas.moved = false;
-    state.mode = 'attack';
-    state.reach = reachableTiles(state.map, state.units, tomas);
-    state.inspect = raider;
-    state.previewTarget = raider;
-    state.hover = [4, 2];
-    state.log = ['Wren mends Sera for 10.', 'Ash-raider hits Sera for 7 (80%).',
-      'Tomas takes the hill: +1 range, +10 hit.', 'Preview the shot before you loose.'];
-    return;
-  }
-  if (name === 'nova') {
-    startMap(1);
-    state.banner = null;
-    const ilya = state.units.find(u => u.kind === 'pyre');
-    ilya.x = 6; ilya.y = 3;
-    const foes = state.units.filter(u => u.side === 'foe');
-    foes[0].x = 8; foes[0].y = 3; foes[0].hp = 9;
-    foes[3].x = 8; foes[3].y = 4; foes[3].hp = 12;
-    foes[4].x = 9; foes[4].y = 3;
-    state.queue = state.units.filter(u => !u.dead)
-      .sort((a, b) => unitClass(b).speed - unitClass(a).speed || a.id - b.id);
-    state.active = ilya;
-    state.mode = 'ability';
-    state.reach = reachableTiles(state.map, state.units, ilya);
-    state.inspect = foes[0];
-    state.previewTarget = foes[0];
-    state.hover = [8, 3];
-    state.log = ['Slinger stones Tomas for 6 (78%).', 'Raiders cluster in the ashwood…',
-      'Ilya readies Ember Nova — splash hits neighbours.'];
-    return;
-  }
-  if (name === 'victory') {
-    startMap(0);
-    state.banner = null;
-    for (const u of state.units) if (u.side === 'foe') { u.dead = true; u.hp = 0; }
-    state.units.find(u => u.kind === 'lancer').hp = 19;
-    state.units.find(u => u.kind === 'longbow').hp = 18;
-    state.units.find(u => u.kind === 'pyre').hp = 11;
-    state.units.find(u => u.kind === 'mender').hp = 20;
-    state.round = 6;
-    state.screen = 'victory';
-    state.unlocked = 1;
-    return;
+  G.time = 1.0;
+  if (name === 'campaign') { G.screen = 'campaign'; G.hoverCard = 0; return; }
+  startBattle(0);
+  const s = G.state;
+  const byCls = (cls, n = 0) => s.units.filter(u => u.cls === cls)[n];
+  const place = (u, x, y, hp) => { u.x = x; u.y = y; if (hp) u.hp = hp; };
+  const setActive = u => { s.turnIdx = s.queue.indexOf(u.id); };
+
+  if (name === 'cover') {
+    const archer = byCls('archer'), knight = byCls('knight');
+    const mage = byCls('mage'), healer = byCls('healer'), brute = byCls('brute');
+    place(archer, 1, 2);                 // on the hill: +1 dmg, +10 hit
+    place(knight, 6, 2, 21);             // on the bridge, flanking the brute
+    place(mage, 2, 4); place(healer, 0, 3, 15);
+    place(brute, 5, 2, 22); brute.marked = 2;
+    place(byCls('raider', 0), 8, 1); place(byCls('raider', 1), 8, 4, 12);
+    place(byCls('slinger'), 10, 0); place(byCls('hexer'), 10, 5);
+    place(byCls('lancer'), 9, 3, 16);
+    s.round = 2;
+    s.log = ['Wren marks the Brute — allies deal +4 dmg!', 'Bram flanks from the bridge.'];
+    setActive(archer);
+    archer.moveLeft = CLASSES.archer.move; archer.acted = false; archer.cd = 0;
+    G.shotPreviewTarget = brute;
+    G.hoverTile = { x: brute.x, y: brute.y };
+    G.cursor = null;
+    const reach = reachableTiles(s, archer);
+    G.shotPath = pathTo(reach, 2, 3);
+    G.callouts = [
+      { text: 'MOVE', color: '#2563eb', x: 196, y: 128, tile: { x: 1, y: 1 } },
+      { text: 'ATTACK RANGE', color: '#dc2626', x: 648, y: 128, tile: { x: 5, y: 1 } },
+    ];
+  } else if (name === 'combo') {
+    const mage = byCls('mage'), knight = byCls('knight'), brute = byCls('brute');
+    place(mage, 4, 3); place(knight, 5, 4, 19);
+    place(byCls('archer'), 1, 2); place(byCls('healer'), 3, 5);
+    place(brute, 7, 3, 13); brute.marked = 2; brute.pinned = 2;
+    place(byCls('raider', 0), 8, 3, 9); place(byCls('lancer'), 7, 4, 11);
+    place(byCls('raider', 1), 9, 4); place(byCls('slinger'), 10, 0);
+    place(byCls('hexer'), 10, 5, 10);
+    s.round = 3;
+    s.log = ['Ilsa casts Sunburst into the marked pack!', 'Brute is MARKED + PINNED.'];
+    setActive(mage);
+    mage.acted = true; mage.cd = CLASSES.mage.ability.cd; mage.moveLeft = 2;
+    G.cursor = null; G.hoverTile = null;
+    G.explosions = [{ x: 7, y: 3, t: 0.3 }];
+    const fc = (x, y) => tileCenter(x, y);
+    G.floaters = [
+      { x: fc(7, 3).x, y: fc(7, 3).y - 30, text: '-9', color: '#dc2626', size: 36, t: 0.15 },
+      { x: fc(8, 3).x, y: fc(8, 3).y - 30, text: '-5', color: '#dc2626', size: 30, t: 0.2 },
+      { x: fc(7, 4).x, y: fc(7, 4).y - 30, text: '-5', color: '#dc2626', size: 30, t: 0.25 },
+    ];
+    G.banner = { text: 'SUNBURST!', sub: 'MARKED + PINNED = +4 DMG combo',
+                 color: 'rgba(194,65,12,0.94)', t: 0, dur: 99 };
+  } else if (name === 'victory') {
+    place(byCls('knight'), 2, 2, 19); place(byCls('archer'), 1, 2);
+    place(byCls('mage'), 2, 4, 12); place(byCls('healer'), 0, 3);
+    for (const u of living(s, 'enemy')) u.hp = 0;
+    s.round = 5; s.stats.damage = 96;
+    checkEnd(s);
+    setActive(byCls('knight'));
+    G.cursor = null;
   }
 }
-if (params.has('shot')) stageShot(params.get('shot'));
-window.__ember = { state, startMap, tryMove, tryStrike, pressButton, stageShot };
-requestAnimationFrame(tick);
+if (SHOT) stageShot(SHOT);
+requestAnimationFrame(frame);

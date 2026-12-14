@@ -1,149 +1,210 @@
-// EMBERLINE HUD: turn-order strip, unit card, damage preview, log, buttons.
-'use strict';
-function panel(ctx, x, y, w, h, title) {
-  ctx.fillStyle = 'rgba(18,22,26,0.92)';
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill();
-  ctx.strokeStyle = 'rgba(201,162,77,0.7)'; ctx.lineWidth = 1.5; ctx.stroke();
-  if (title) {
-    ctx.fillStyle = '#ffd166'; ctx.font = 'bold 13px sans-serif';
-    ctx.fillText(title, x + 12, y + 19);
+// hud-panels.js — everything around the board, kept BIG and sparse: logo + objective
+// banner, the initiative turn-order strip (portrait, name, HP, active highlighted),
+// the active hero card with ability button + cooldown pips, the floating damage
+// preview chip, terrain legend, battle log, and phase banners. No walls of tiny text.
+
+import { BOARD, tileCenter, rr, label, drawUnitFigure } from './board-painter.js';
+import { CLASSES, living } from './units.js';
+import { explainMods } from './combat.js';
+
+export const PANEL = { x: 942, y: 96, w: 324, h: 360 };
+export const BTN = {
+  ability: { x: 954, y: 252, w: 300, h: 74 },
+  endTurn: { x: 954, y: 336, w: 196, h: 52 },
+  undo:    { x: 1158, y: 336, w: 96, h: 52 },
+  pause:   { x: 1172, y: 14, w: 42, h: 42 },
+  mute:    { x: 1222, y: 14, w: 42, h: 42 },
+};
+export const inRect = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+
+function pill(ctx, x, y, w, h, fill, stroke) {
+  rr(ctx, x, y, w, h, h / 2);
+  ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.lineWidth = 3; ctx.strokeStyle = stroke; ctx.stroke(); }
+}
+
+/** Top bar: SUNSPEAR logo, objective, turn-order strip, round + icon buttons. */
+export function drawTopBar(ctx, view) {
+  const { state, active } = view;
+  ctx.fillStyle = '#fff7d6'; ctx.fillRect(0, 0, 1280, 88);
+  ctx.fillStyle = '#f59e0b'; ctx.fillRect(0, 86, 1280, 4);
+  label(ctx, 'SUNSPEAR', 16, 24, 32, '#b45309', 'left', 900);
+  const left = living(state, 'enemy').length;
+  pill(ctx, 14, 44, 262, 36, '#dc2626', '#7f1d1d');
+  label(ctx, left === 0 ? 'ALL RAIDERS DEFEATED!' :
+        `DEFEAT ALL ${left} RAIDER${left === 1 ? '' : 'S'}`, 145, 63, 18, '#ffffff');
+
+  // initiative strip: current unit first, then who acts next
+  const order = state.queue.slice(state.turnIdx).concat(state.queue.slice(0, state.turnIdx));
+  const chipW = Math.min(74, 700 / Math.max(1, order.length));
+  order.forEach((id, i) => {
+    const u = state.units.find(v => v.id === id);
+    if (!u) return;
+    const x = 288 + i * (chipW + 4), y = 18, w = chipW, h = 62;
+    const isActive = active && u.id === active.id;
+    rr(ctx, x, y, w, h, 10);
+    ctx.fillStyle = u.hp <= 0 ? '#d6d3d1' : isActive ? '#fde047'
+      : u.side === 'hero' ? '#dbeafe' : '#fee2e2';
+    ctx.fill();
+    ctx.lineWidth = isActive ? 4 : 2;
+    ctx.strokeStyle = isActive ? '#b45309' : u.side === 'hero' ? '#2563eb' : '#dc2626';
+    ctx.stroke();
+    drawUnitFigure(ctx, u.cls, x + w / 2, y + 37, 12.5, 0);
+    label(ctx, u.name.split(' ')[0], x + w / 2, y + 47, 12.5, '#292524');
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(x + 5, y + h - 8, w - 10, 5);
+    ctx.fillStyle = u.side === 'hero' ? '#22c55e' : '#ef4444';
+    ctx.fillRect(x + 5, y + h - 8, (w - 10) * Math.max(0, u.hp / u.maxHp), 5);
+    if (u.hp <= 0) label(ctx, '✕', x + w / 2, y + 26, 30, '#57534e');
+    if (isActive) {
+      pill(ctx, x + w / 2 - 42, 0, 84, 20, u.side === 'hero' ? '#16a34a' : '#dc2626', '#ffffff');
+      label(ctx, u.side === 'hero' ? 'YOUR TURN' : 'ENEMY TURN', x + w / 2, 11, 12, '#ffffff');
+    }
+  });
+
+  label(ctx, `ROUND ${state.round}`, 1096, 26, 19, '#92400e', 'center', 900);
+  label(ctx, state.diff.name, 1096, 52, 15, '#78716c');
+  for (const [rect, glyph] of [[BTN.pause, '❚❚'], [BTN.mute, view.muted ? '✕♪' : '♪']]) {
+    rr(ctx, rect.x, rect.y, rect.w, rect.h, 10);
+    ctx.fillStyle = '#ffffff'; ctx.fill();
+    ctx.lineWidth = 2.5; ctx.strokeStyle = '#d97706'; ctx.stroke();
+    label(ctx, glyph, rect.x + rect.w / 2, rect.y + rect.h / 2 + 1, 19, '#92400e');
   }
 }
-function drawTurnOrder(ctx, state) {
-  panel(ctx, 16, 8, 1248, 48, null);
-  ctx.fillStyle = '#ffd166'; ctx.font = 'bold 14px sans-serif';
-  ctx.fillText('TURN ORDER', 28, 37);
-  ctx.fillStyle = '#aebfd0'; ctx.font = '12px sans-serif';
-  ctx.fillText('Round ' + state.round + ' · ' + state.map.name, 28, 51);
-  const queue = state.queue.filter(u => !u.dead);
-  let x = 150;
-  queue.forEach((u, i) => {
-    const c = unitClass(u);
-    const active = state.active && u.id === state.active.id;
-    const w = active ? 104 : 82;
-    ctx.fillStyle = active ? '#5a4512' : (u.side === 'party' ? '#1d3325' : '#3a1d24');
-    ctx.beginPath(); ctx.roundRect(x, 14, w, 36, 7); ctx.fill();
-    ctx.strokeStyle = active ? '#ffd166' : c.color; ctx.lineWidth = active ? 2.5 : 1.2; ctx.stroke();
-    ctx.fillStyle = c.color; ctx.beginPath(); ctx.arc(x + 15, 32, 8, 0, 7); ctx.fill();
-    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 12px sans-serif';
-    ctx.fillText(c.hero, x + 27, 30);
-    ctx.font = '10px sans-serif'; ctx.fillStyle = '#cfd8dc';
-    ctx.fillText(({pyre:'Pyre',lancer:'Lancer',longbow:'Longbow',mender:'Mender',raider:'Raider',slinger:'Slinger',brute:'Brute',hexer:'Hexer',warden:'Warden'})[u.kind] + ' ' + u.hp + 'hp', x + 27, 43);
-    if (i < queue.length - 1) { ctx.fillStyle = '#8fa3b8'; ctx.font = 'bold 13px sans-serif'; ctx.fillText('›', x + w + 3, 37); }
-    x += w + 12;
+
+/** Right panel: active unit card, ability + cooldown pips, end turn, log. */
+export function drawSidePanel(ctx, view) {
+  const { state, active, mode } = view;
+  rr(ctx, PANEL.x, PANEL.y, PANEL.w, PANEL.h, 16);
+  ctx.fillStyle = '#fffbeb'; ctx.fill();
+  ctx.lineWidth = 3.5; ctx.strokeStyle = '#d97706'; ctx.stroke();
+  if (!active) return;
+  const c = CLASSES[active.cls];
+
+  // portrait + identity
+  rr(ctx, 954, 108, 92, 96, 12);
+  ctx.fillStyle = active.side === 'hero' ? '#dbeafe' : '#fee2e2'; ctx.fill();
+  ctx.lineWidth = 2.5; ctx.strokeStyle = active.side === 'hero' ? '#2563eb' : '#dc2626'; ctx.stroke();
+  drawUnitFigure(ctx, active.cls, 1000, 196, 30, active.flash);
+  label(ctx, active.name, 1058, 122, 27, '#292524', 'left', 900);
+  label(ctx, c.title + (active.side === 'enemy' ? ' · raider' : ' · hero'), 1058, 148, 16, '#78716c', 'left', 700);
+  // HP bar with numbers
+  ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(1058, 162, 196, 20);
+  ctx.fillStyle = active.side === 'hero' ? '#22c55e' : '#ef4444';
+  ctx.fillRect(1060, 164, 192 * Math.max(0, active.hp / active.maxHp), 16);
+  label(ctx, `${active.hp} / ${active.maxHp} HP`, 1156, 173, 16, '#ffffff');
+  // stat chips: move / damage / range
+  const chips = [
+    [`MOVE ${active.moveLeft}/${c.move}`, '#2563eb'],
+    [c.heal ? `HEAL ${c.heal}` : `DMG ${c.dmg}`, '#dc2626'],
+    [`RANGE ${c.range[0]}${c.range[1] > c.range[0] ? '–' + c.range[1] : ''}`, '#7c3aed'],
+  ];
+  chips.forEach(([text, color], i) => {
+    const x = 954 + i * 102;
+    pill(ctx, x, 212, 98, 30, color, '#ffffff');
+    label(ctx, text, x + 49, 228, 14.5, '#ffffff');
+  });
+
+  // ability button with cooldown pips
+  const ab = BTN.ability, ready = active.cd === 0 && c.ability.cd > 0;
+  const armed = mode === 'ability';
+  rr(ctx, ab.x, ab.y, ab.w, ab.h, 14);
+  ctx.fillStyle = armed ? '#facc15' : ready ? '#ffedd5' : '#e7e5e4'; ctx.fill();
+  ctx.lineWidth = armed ? 5 : 3; ctx.strokeStyle = armed ? '#b45309' : '#ea580c'; ctx.stroke();
+  label(ctx, `★ ${c.ability.name}`, ab.x + 14, ab.y + 22, 21, '#7c2d12', 'left', 900);
+  if (c.ability.cd > 0) {
+    for (let i = 0; i < c.ability.cd; i++) {
+      ctx.beginPath(); ctx.arc(ab.x + ab.w - 20 - i * 24, ab.y + 22, 8, 0, Math.PI * 2);
+      ctx.fillStyle = i < c.ability.cd - active.cd ? '#f97316' : '#d6d3d1'; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = '#7c2d12'; ctx.stroke();
+    }
+    label(ctx, ready ? 'READY · Q' : `cooldown ${active.cd}`, ab.x + ab.w - 14, ab.y + 58, 13, '#9a3412', 'right', 700);
+  }
+  ctx.font = '600 14.5px system-ui, sans-serif'; ctx.fillStyle = '#57534e';
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  wrapText(ctx, c.ability.text, ab.x + 14, ab.y + 50, 185, 17);
+
+  // end turn + undo
+  rr(ctx, BTN.endTurn.x, BTN.endTurn.y, BTN.endTurn.w, BTN.endTurn.h, 14);
+  ctx.fillStyle = active.side === 'hero' ? '#16a34a' : '#a8a29e'; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#14532d'; ctx.stroke();
+  label(ctx, 'END TURN ▸  E', BTN.endTurn.x + BTN.endTurn.w / 2, BTN.endTurn.y + 27, 20, '#ffffff');
+  rr(ctx, BTN.undo.x, BTN.undo.y, BTN.undo.w, BTN.undo.h, 14);
+  ctx.fillStyle = view.canUndo ? '#ffffff' : '#e7e5e4'; ctx.fill();
+  ctx.strokeStyle = '#78716c'; ctx.stroke();
+  label(ctx, '↩ UNDO', BTN.undo.x + BTN.undo.w / 2, BTN.undo.y + 27, 16, '#44403c');
+
+  // last log lines, readable size
+  label(ctx, 'BATTLE LOG', 954, 404, 13, '#b45309', 'left', 900);
+  state.log.slice(-2).forEach((entry, i) => {
+    ctx.font = '600 14px system-ui, sans-serif'; ctx.fillStyle = '#44403c';
+    ctx.textAlign = 'left';
+    ctx.fillText(entry.length > 44 ? entry.slice(0, 43) + '…' : entry, 954, 424 + i * 19);
   });
 }
-function wrapText(ctx, text, x, y, maxW, lh, maxLines) {
-  const words = String(text).split(' ');
-  let line = '', lines = 0;
-  for (const w of words) {
-    if (ctx.measureText(line + w).width > maxW && line) {
-      ctx.fillText(line, x, y); y += lh; lines++; line = '';
-      if (lines >= (maxLines || 99)) return y;
+
+function wrapText(ctx, text, x, y, maxW, lineH) {
+  const words = text.split(' ');
+  let lineText = '', ly = y;
+  for (const word of words) {
+    if (ctx.measureText(lineText + word).width > maxW && lineText) {
+      ctx.fillText(lineText, x, ly); ly += lineH; lineText = '';
     }
-    line += w + ' ';
+    lineText += word + ' ';
   }
-  if (line) { ctx.fillText(line, x, y); y += lh; }
-  return y;
+  if (lineText) ctx.fillText(lineText.trim(), x, ly);
 }
-function drawSidePanel(ctx, state) {
-  const X = 648, W = 616;
-  panel(ctx, X, 64, W, 400, null);
-  const u = state.active;
-  ctx.fillStyle = '#ffd166'; ctx.font = 'bold 19px sans-serif';
-  ctx.fillText(state.map.name, X + 16, 90);
-  ctx.fillStyle = '#d7e3ee'; ctx.font = '13px sans-serif';
-  ctx.fillText(state.map.brief, X + 16, 109);
-  ctx.fillStyle = '#8fd8ff'; ctx.font = 'bold 13px sans-serif';
-  const foesLeft = state.units.filter(v => v.side === 'foe' && !v.dead).length;
-  ctx.fillText('Objective: ' + state.map.objective + '  ·  enemies left: ' + foesLeft, X + 16, 128);
-  if (!u) return;
-  const c = unitClass(u);
-  ctx.fillStyle = c.color; ctx.font = 'bold 17px sans-serif';
-  const phase = u.side === 'party' ? (u.moved ? '— choose attack / ability / wait' : '— blue tiles: move (cost = terrain)')
-    : '— enemy turn';
-  ctx.fillText((u.side === 'party' ? '▶ ' : '☠ ') + unitLabel(u) + ' ' + phase, X + 16, 154);
-  ctx.fillStyle = '#e8eef2'; ctx.font = '13px sans-serif';
-  const [lo, hi] = effectiveRange(state.map, u);
-  ctx.fillText('HP ' + u.hp + '/' + u.maxHp + '   Move ' + Math.max(1, c.move - u.pinned) +
-    '   Range ' + lo + (hi > lo ? '-' + hi : '') + '   ' + c.weapon + ' ' + c.dmg + ' dmg @ ' + c.hit + '%' +
-    (u.side === 'party' ? '   Ability: ' + c.ability + (u.cdLeft > 0 ? ' (ready in ' + u.cdLeft + ')' : ' READY') : ''), X + 16, 174);
-  // Buttons row (clickable; rects registered on state)
-  state.buttons = [];
-  if (u.side === 'party' && state.screen === 'battle') {
-    const defs = [
-      ['attack', '⚔ Attack [A]', !u.acted],
-      ['ability', '✦ ' + c.ability + ' [Q]', abilityReady(u) && !u.acted],
-      ['wait', '⏭ Wait [Space]', true],
-      ['undo', '↩ Undo move [U]', u.moved && !u.acted],
-    ];
-    let bx = X + 16;
-    for (const [id, label, enabled] of defs) {
-      const w = id === 'ability' ? 196 : (id === 'wait' ? 128 : 118);
-      ctx.fillStyle = state.mode === id ? '#7a5a16' : (enabled ? '#26313c' : '#1a2027');
-      ctx.beginPath(); ctx.roundRect(bx, 186, w, 32, 7); ctx.fill();
-      ctx.strokeStyle = enabled ? '#c9a24d' : '#3a444f'; ctx.lineWidth = 1.4; ctx.stroke();
-      ctx.fillStyle = enabled ? '#ffffff' : '#6b7885'; ctx.font = 'bold 13px sans-serif';
-      ctx.fillText(label, bx + 10, 207);
-      state.buttons.push({ id, x: bx, y: 186, w, h: 32, enabled });
-      bx += w + 10;
-    }
-  }
-  // Preview / inspect box
-  panel(ctx, X + 16, 228, W - 32, 108, null);
-  let py = 248;
-  const target = state.previewTarget;
-  if (target && u.side === 'party') {
-    const ability = state.mode === 'ability' ? abilityFor(u) : null;
-    if (ability === 'mend') {
-      ctx.fillStyle = '#8fd8ff'; ctx.font = 'bold 15px sans-serif';
-      ctx.fillText('Mend → ' + unitLabel(target) + ': heal 10 HP (' + target.hp + ' → ' +
-        Math.min(target.maxHp, target.hp + 10) + ')', X + 30, py); py += 20;
-    } else {
-      const prev = damagePreview(state.map, u, target, ability);
-      ctx.fillStyle = '#ffffff'; ctx.font = 'bold 15px sans-serif';
-      ctx.fillText('Preview: ' + unitLabel(u) + ' → ' + unitLabel(target) + '   ' +
-        prev.dmg + ' dmg · ' + prev.chance + '% hit' + (prev.kills ? ' · LETHAL ☠' : ''), X + 30, py);
-      py += 20;
-      ctx.font = '12.5px sans-serif'; ctx.fillStyle = '#b9c9d8';
-      ctx.fillText(prev.parts.map(p => p.label + ' ' + (p.value >= 0 ? '+' : '') + p.value).join('   '), X + 30, py);
-      py += 18;
-      ctx.fillText('Expected damage ' + prev.expected + ' · target HP ' + target.hp + '/' + target.maxHp +
-        ' · click to strike, Esc to cancel', X + 30, py);
-      py += 18;
-    }
-  } else if (state.inspect) {
-    const v = state.inspect, vc = unitClass(v);
-    ctx.fillStyle = vc.color; ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(unitLabel(v) + ' — HP ' + v.hp + '/' + v.maxHp + ' · Move ' + vc.move +
-      ' · Range ' + vc.range[0] + '-' + vc.range[1] + ' · ' + vc.dmg + ' dmg', X + 30, py); py += 20;
-    ctx.fillStyle = '#d7e3ee'; ctx.font = '13px sans-serif';
-    py = wrapText(ctx, vc.blurb, X + 30, py, W - 70, 17, 2);
-    const t = terrainAt(state.map, v.x, v.y);
-    ctx.fillStyle = '#aebfd0';
-    ctx.fillText('Standing on: ' + t.name + (v.side === 'foe' ? ' · intent: ' + describeEnemyIntent(state, v) : ''), X + 30, py + 2);
-  } else {
-    ctx.fillStyle = '#d7e3ee'; ctx.font = '13.5px sans-serif';
-    py = wrapText(ctx, 'Blue = move reach (forest/river cost more). Red outline = weapon range. ' +
-      'Hover an enemy in range for an exact damage preview — cover, hills and distance are all named. ' +
-      'Click a tile to move, then attack, use an ability, or wait.', X + 30, py, W - 70, 18, 4);
-  }
-  // Legend + log
-  ctx.font = '12px sans-serif'; ctx.fillStyle = '#aebfd0';
-  ctx.fillText('🌲 ashwood cover -25 hit · ▲ hill +1 range +10 hit · ≈ river slow/exposed · ▦ wall blocks', X + 16, 356);
-  ctx.fillStyle = '#ffd166'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('BATTLE LOG', X + 16, 378);
-  ctx.font = '12.5px sans-serif'; ctx.fillStyle = '#cfe0ee';
-  state.log.slice(-4).forEach((line, i) => ctx.fillText('• ' + line, X + 16, 396 + i * 17));
-  ctx.fillStyle = '#7e93a8'; ctx.font = '11.5px sans-serif';
-  ctx.fillText('Mouse click / arrows+Enter · A attack · Q ability · Space wait · U undo · P pause · R restart · M mute', X + 16, 458);
+
+/** Floating exact preview chip anchored near the target tile. */
+export function drawPreviewChip(ctx, view) {
+  if (!view.preview) return;
+  const { p, target } = view.preview;
+  const c = tileCenter(target.x, target.y);
+  const w = 372, h = 76;
+  const x = Math.max(20, Math.min(1280 - w - 20, c.x - w / 2));
+  const y = c.y > 300 ? c.y - h - 64 : c.y + 46;
+  rr(ctx, x, y, w, h, 16);
+  ctx.fillStyle = '#ffffff'; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = p.kind === 'heal' ? '#16a34a' : '#dc2626'; ctx.stroke();
+  const head = p.kind === 'heal'
+    ? `HEAL ${p.dmg}  ·  ${target.name}`
+    : `${p.dmg} DMG  •  ${p.hit}% HIT${p.lethal ? '  LETHAL!' : ''}`;
+  label(ctx, head, x + w / 2, y + 25, 26, p.kind === 'heal' ? '#15803d' : '#b91c1c', 'center', 900);
+  const mods = explainMods(p) || 'no modifiers — clean shot';
+  ctx.font = '700 15.5px system-ui, sans-serif';
+  const fit = Math.min(15.5, 15.5 * (w - 24) / Math.max(1, ctx.measureText(mods).width));
+  label(ctx, mods, x + w / 2, y + 55, fit, '#57534e', 'center', 700);
 }
-function drawBanner(ctx, state) {
-  if (!state.banner || state.banner.ttl <= 0) return;
-  ctx.globalAlpha = Math.min(1, state.banner.ttl / 25);
-  ctx.fillStyle = 'rgba(10,12,16,0.78)';
-  ctx.beginPath(); ctx.roundRect(190, 196, 900, 74, 12); ctx.fill();
-  ctx.strokeStyle = '#ffd166'; ctx.lineWidth = 2; ctx.stroke();
-  ctx.fillStyle = '#ffd166'; ctx.font = 'bold 34px sans-serif'; ctx.textAlign = 'center';
-  ctx.fillText(state.banner.text, 640, 244);
-  ctx.globalAlpha = 1; ctx.textAlign = 'left';
+
+/** One-line terrain legend under the board. */
+export function drawLegend(ctx) {
+  const items = [
+    ['#4ade80', 'forest = cover -20 hit'],
+    ['#fbbf24', 'hill = +1 dmg, +10 hit'],
+    ['#38bdf8', 'river = slow, -15 hit'],
+    ['#a8a29e', 'wall blocks shots'],
+    ['#2563eb', 'blue = MOVE'],
+    ['#dc2626', 'red corners = ATTACK RANGE'],
+  ];
+  let x = 16;
+  ctx.font = '700 13.5px system-ui, sans-serif'; ctx.textBaseline = 'middle';
+  for (const [color, text] of items) {
+    ctx.fillStyle = color; ctx.fillRect(x, 460, 15, 15);
+    ctx.strokeStyle = '#78350f'; ctx.lineWidth = 1.5; ctx.strokeRect(x, 460, 15, 15);
+    ctx.fillStyle = '#44403c'; ctx.textAlign = 'left';
+    ctx.fillText(text, x + 20, 468);
+    x += ctx.measureText(text).width + 44;
+  }
+}
+
+/** Big centre banner (ENEMY PHASE / SUNBURST! / combo callouts). */
+export function drawBanner(ctx, banner) {
+  if (!banner) return;
+  const cx = BOARD.x + (11 * BOARD.tileW) / 2;
+  ctx.font = '900 46px system-ui, sans-serif';
+  const w = ctx.measureText(banner.text).width + 64;
+  rr(ctx, cx - w / 2, 108, w, banner.sub ? 92 : 66, 20);
+  ctx.fillStyle = banner.color || 'rgba(185,28,28,0.92)'; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = '#ffffff'; ctx.stroke();
+  label(ctx, banner.text, cx, banner.sub ? 138 : 142, 46, '#ffffff', 'center', 900);
+  if (banner.sub) label(ctx, banner.sub, cx, 176, 21, '#fef9c3', 'center', 800);
 }
